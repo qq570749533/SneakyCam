@@ -13,9 +13,10 @@ static void SCEngineConfigPreferencesChanged(CFNotificationCenterRef center,
                                                   const void *object,
                                                   CFDictionaryRef userInfo) {
     SCEngineConfig *config = (__bridge SCEngineConfig *)observer;
-    dispatch_async(config.reloadQueue, ^{
+    // 同步重载：开关一变，紧接着的音量键/通知就要用上新值，异步会读到旧快照
+    @synchronized (config) {
         [config sc_engine_reload];
-    });
+    }
 }
 
 @implementation SCEngineConfig

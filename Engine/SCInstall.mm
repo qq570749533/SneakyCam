@@ -41,6 +41,36 @@ static BOOL SCIsSpringBoardProcess(void) {
     return NSClassFromString(@"SpringBoard") != nil;
 }
 
+#pragma mark - 诊断
+
+static NSString * const SCDiagPath = @"/var/mobile/Library/SneakyCam.diag.plist";
+static BOOL SCVolumeHooksInstalled;
+static NSInteger SCDiagPressUp, SCDiagPressDown;
+static BOOL SCDiagInstalled, SCDiagIndicatorInstalled, SCDiagDotInstalled;
+
+static void SCWriteDiagnostics(NSString *stage) {
+    @try {
+        SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
+        NSMutableDictionary *info = [NSMutableDictionary dictionary];
+        info[@"stage"] = stage ?: @"";
+        info[@"pid"] = @(getpid());
+        info[@"updatedAt"] = [NSDate date];
+        info[@"enter"] = @(SCDiagInstalled);
+        info[@"enabled"] = @([config sc_engine_isEnabled]);
+        info[@"volumeHooks"] = @(SCVolumeHooksInstalled);
+        info[@"indicatorHook"] = @(SCDiagIndicatorInstalled);
+        info[@"statusDot"] = @(SCDiagDotInstalled);
+        info[@"pressUp"] = @(SCDiagPressUp);
+        info[@"pressDown"] = @(SCDiagPressDown);
+        info[@"videoTrigger"] = [config sc_engine_stringForKey:@"videoTrigger" defaultValue:@"?"] ?: @"?";
+        info[@"photoTrigger"] = [config sc_engine_stringForKey:@"photoTrigger" defaultValue:@"?"] ?: @"?";
+        info[@"switchTrigger"] = [config sc_engine_stringForKey:@"cameraSwitchTrigger" defaultValue:@"?"] ?: @"?";
+        [info writeToFile:SCDiagPath atomically:YES];
+        chmod(SCDiagPath.fileSystemRepresentation, 0666);
+    } @catch (NSException *exception) {
+    }
+}
+
 #pragma mark - 动作分发
 
 // 「播放音视频时禁用」用 SpringBoard 自己的播放状态判断，拿不到就当没在播
@@ -78,6 +108,8 @@ static BOOL SCEngineActionsAllowed(void) {
     return YES;
 }
 
+static void SCInstallVolumeHooks(void);
+
 static void SCFirePhoto(void) {
     if (!SCEngineActionsAllowed()) {
         return;
@@ -111,6 +143,12 @@ static void SCDarwinNotification(CFNotificationCenterRef center,
         SCFireVideo();
     } else if ([note hasSuffix:@"switchcamera"]) {
         SCFireSwitchCamera();
+    } else if ([note hasSuffix:@"ensure-hook"]) {
+        @try {
+            SCInstallVolumeHooks();
+            SCWriteDiagnostics(@"ensure-hook");
+        } @catch (NSException *exception) {
+        }
     } else if ([note hasSuffix:@"enabledchanged"]) {
         // 关掉总开关就把正在进行的录制与会话收掉，避免后台偷跑
         if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
@@ -159,10 +197,13 @@ static void SCVolumeButtonPressed(id self, SEL _cmd, id argument) {
                     [selectorName containsString:@"UpButton"];
         SCEngineGestureHandler *handler = [SCEngineGestureHandler sc_engine_sharedHandler];
         if (isUp) {
+            SCDiagPressUp++;
             [handler sc_engine_pressVolumeUpWithActions:self];
         } else {
+            SCDiagPressDown++;
             [handler sc_engine_pressVolumeDownWithActions:self];
         }
+        SCWriteDiagnostics(@"press");
     } @catch (NSException *exception) {
     }
 }
@@ -270,8 +311,6 @@ static void SCHookVolumeSelector(Class cls, SEL selector) {
     }
 }
 
-static BOOL SCVolumeHooksInstalled;
-
 static void SCInstallVolumeHooks(void) {
     if (SCVolumeHooksInstalled) {
         return;
@@ -279,10 +318,7 @@ static void SCInstallVolumeHooks(void) {
     if (!SCIsSpringBoardProcess()) {
         return;
     }
-    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
-        return;
-    }
-
+    // 装 hook 不再看总开关：开关只决定按下后要不要真动手，避免「先开关再装 hook」的时机问题
     Class actionsClass = NSClassFromString(@"SBVolumeHardwareButtonActions");
     if (actionsClass) {
         SCHookVolumeSelector(actionsClass, @selector(volumeIncreasePressDownWithModifiers:));
@@ -356,11 +392,12 @@ static void SCPreferencesChanged(CFNotificationCenterRef center,
                                  CFStringRef name,
                                  const void *object,
                                  CFDictionaryRef userInfo) {
-    if (!SCIsSpringBoardProcess() || SCVolumeHooksInstalled) {
+    if (!SCIsSpringBoardProcess()) {
         return;
     }
     @try {
         SCInstallVolumeHooks();
+        SCWriteDiagnostics(@"prefs-changed");
     } @catch (NSException *exception) {
     }
 }
@@ -389,7 +426,8 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         // 动作通知：CC 与设置页都只发这几条，进程内自己就能收
         @try {
             CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
-            NSArray<NSString *> *actions = @[@"com.spark.SneakyCam.takephoto",
+            NSArray<NSString *> *actions = @[@"com.spark.SneakyCam.ensure-hook",
+                                             @"com.spark.SneakyCam.takephoto",
                                              @"com.spark.SneakyCam.startstopvideo",
                                              @"com.spark.SneakyCam.switchcamera",
                                              @"com.spark.SneakyCam.enabledchanged"];
@@ -430,8 +468,12 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         @try {
             [[SCStatusDot sc_dot_shared] sc_dot_install];
+            SCDiagDotInstalled = YES;
         } @catch (NSException *exception) {
         }
+
+        SCDiagInstalled = YES;
+        SCWriteDiagnostics(@"install");
     }
 }
 

@@ -64,6 +64,20 @@
     [text appendFormat:@"保存位置：%@\n", [prefs[@"SaveToRoot"] boolValue] ? @"/var/mobile/Media/Camera" : @"系统相册"];
     [text appendFormat:@"\n越狱根：%@\n偏好文件：%@", jailbreakRoot, SCPreferencePath()];
 
+    // SpringBoard 侧运行态：hook 是否装上、按键事件有没有到达
+    NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SneakyCam.diag.plist"];
+    if (diag) {
+        [text appendFormat:@"\n\n[SpringBoard] 阶段 %@ / pid %@\n音量 hook：%@ 指示 hook：%@ 指示点：%@\n收到按键：加 %@ 次 / 减 %@ 次\n触发映射：录像 %@ / 拍照 %@ / 切换 %@",
+            diag[@"stage"] ?: @"?", diag[@"pid"] ?: @"?",
+            [diag[@"volumeHooks"] boolValue] ? @"已装" : @"未装",
+            [diag[@"indicatorHook"] boolValue] ? @"已装" : @"未装",
+            [diag[@"statusDot"] boolValue] ? @"已装" : @"未装",
+            diag[@"pressUp"] ?: @0, diag[@"pressDown"] ?: @0,
+            diag[@"videoTrigger"] ?: @"?", diag[@"photoTrigger"] ?: @"?", diag[@"switchTrigger"] ?: @"?"];
+    } else {
+        [text appendString:@"\n\n[SpringBoard] 未找到运行态诊断文件（主插件可能没加载）"];
+    }
+
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"诊断信息"
                                                                    message:text
                                                             preferredStyle:UIAlertControllerStyleAlert];
