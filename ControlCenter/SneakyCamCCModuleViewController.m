@@ -77,14 +77,14 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     l.adjustsFontSizeToFitWidth = YES;
     l.minimumScaleFactor = 0.8;
     l.numberOfLines = 1;
-    l.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    l.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
     return l;
 }
 
 - (UIButton *)cardButtonWithAction:(SEL)action {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-    b.layer.cornerRadius = 18.0;
+    b.layer.cornerRadius = 16.0;
     b.layer.cornerCurve = kCACornerCurveContinuous;
     b.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
     b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
@@ -94,8 +94,8 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 }
 
 - (void)buildExpandedPanel {
-    UIImageSymbolConfiguration *big = [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightSemibold];
-    UIImageSymbolConfiguration *small = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+    UIImageSymbolConfiguration *big = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
+    UIImageSymbolConfiguration *small = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
 
     _photoButton = [self cardButtonWithAction:@selector(takePhoto:)];
     _photoGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"camera.fill" withConfiguration:big]];
@@ -114,12 +114,15 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     // 底部总开关胶囊：展开态里也能直接开 / 关，不必退回折叠态
     _masterButton = [UIButton buttonWithType:UIButtonTypeCustom];
     _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    _masterButton.layer.cornerRadius = 15.0;
+    _masterButton.layer.cornerRadius = 20.0;
     _masterButton.layer.cornerCurve = kCACornerCurveContinuous;
     _masterButton.titleLabel.adjustsFontSizeToFitWidth = YES;
     _masterButton.titleLabel.minimumScaleFactor = 0.75;
     _masterButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.9];
     [_masterButton setImage:[UIImage systemImageNamed:@"power" withConfiguration:small] forState:UIControlStateNormal];
+    _masterButton.imageEdgeInsets = UIEdgeInsetsMake(0, -2, 0, 2);
+    _masterButton.titleEdgeInsets = UIEdgeInsetsMake(0, 2, 0, -2);
+    _masterButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
     [_masterButton addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_masterButton];
 }
@@ -131,10 +134,10 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 
 - (void)layoutCardGlyph:(UIImageView *)glyph label:(UILabel *)label inCard:(UIButton *)card {
     CGFloat w = CGRectGetWidth(card.bounds), h = CGRectGetHeight(card.bounds);
-    CGFloat side = MIN(34.0, h * 0.34);
-    CGFloat glyphY = floor(h * 0.32 - side * 0.5);
+    CGFloat side = MIN(26.0, h * 0.30);
+    CGFloat glyphY = floor(h * 0.34 - side * 0.5);
     glyph.frame = CGRectIntegral(CGRectMake((w - side) / 2.0, glyphY, side, side));
-    label.frame = CGRectIntegral(CGRectMake(6.0, CGRectGetMaxY(glyph.frame) + 10.0, MAX(0.0, w - 12.0), 20.0));
+    label.frame = CGRectIntegral(CGRectMake(4.0, CGRectGetMaxY(glyph.frame) + 7.0, MAX(0.0, w - 8.0), 17.0));
 }
 
 - (void)viewDidLayoutSubviews {
@@ -163,16 +166,21 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
         return;
     }
 
-    CGFloat pad = 14.0, gap = 12.0, pillH = 30.0;
-    CGFloat cardH = MIN(112.0, MAX(80.0, h - 10.0 - pillH - 14.0));
-    CGFloat cardW = floor((w - pad * 2.0 - gap) / 2.0);
+    // 三键并排居中、间距一致：拍照 | 总开关 | 录像
+    CGFloat pad = 12.0, gap = 10.0;
+    CGFloat avail = MAX(0.0, w - pad * 2.0 - gap * 2.0);
+    CGFloat masterW = floor(avail * 0.36);
+    CGFloat cardW = floor((avail - masterW) / 2.0);
+    CGFloat cardH = MAX(64.0, h - 20.0);
+    CGFloat masterH = MIN(40.0, cardH);
+    CGFloat masterY = floor(10.0 + (cardH - masterH) / 2.0);
 
     _photoButton.frame = CGRectMake(pad, 10.0, cardW, cardH);
-    _videoButton.frame = CGRectMake(pad + cardW + gap, 10.0, cardW, cardH);
+    _masterButton.frame = CGRectMake(pad + cardW + gap, masterY, masterW, masterH);
+    _videoButton.frame = CGRectMake(pad + cardW + gap + masterW + gap, 10.0, cardW, cardH);
     [self layoutCardGlyph:_photoGlyph label:_photoLabel inCard:_photoButton];
     [self layoutCardGlyph:_videoGlyph label:_videoLabel inCard:_videoButton];
-
-    _masterButton.frame = CGRectMake(pad, CGRectGetMaxY(_photoButton.frame) + 10.0, w - pad * 2.0, pillH);
+    _masterButton.layer.cornerRadius = masterH / 2.0;
 }
 
 #pragma mark - 状态
@@ -228,7 +236,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.24 : 0.10];
     [_masterButton setTitle:(enabled ? @"总开关：已开启" : @"总开关：已关闭") forState:UIControlStateNormal];
     [_masterButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.82] forState:UIControlStateNormal];
-    _masterButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    _masterButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
 }
 
 #pragma mark - CC 展开
@@ -236,7 +244,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 - (BOOL)shouldBeginTransitionToExpandedContentModule { return YES; }
 - (void)willTransitionToExpandedContentMode:(BOOL)animated { [self refreshState];[self.view setNeedsLayout]; }
 - (void)willReturnToExpandedContentModule { [self refreshState];[self.view setNeedsLayout]; }
-- (CGFloat)preferredExpandedContentHeight { return 180.0; }
+- (CGFloat)preferredExpandedContentHeight { return 118.0; }
 - (CGFloat)preferredExpandedContentWidth { CGFloat w = CGRectGetWidth(UIScreen.mainScreen.bounds) - 48.0;return MIN(MAX(w,240.0),340.0); }
 - (BOOL)providesOwnPlatter { return NO; }
 @end
