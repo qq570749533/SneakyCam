@@ -25,6 +25,8 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 @property(nonatomic,strong) UILabel *photoLabel;
 @property(nonatomic,strong) UILabel *videoLabel;
 @property(nonatomic,strong) UIButton *masterButton;
+@property(nonatomic,strong) UIImageView *masterGlyph;
+@property(nonatomic,strong) UILabel *masterLabel;
 @end
 
 @implementation SneakyCamCCModuleViewController
@@ -95,7 +97,6 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 
 - (void)buildExpandedPanel {
     UIImageSymbolConfiguration *big = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
-    UIImageSymbolConfiguration *small = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
 
     _photoButton = [self cardButtonWithAction:@selector(takePhoto:)];
     _photoGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"camera.fill" withConfiguration:big]];
@@ -111,20 +112,14 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     _videoLabel = [self cardLabelWithText:@"录像"];
     [_videoButton addSubview:_videoLabel];
 
-    // 底部总开关胶囊：展开态里也能直接开 / 关，不必退回折叠态
-    _masterButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    // 总开关：展开态里也能直接开 / 关，做成与两侧同尺寸的卡片，仅保留电源图标 + 状态文案
+    _masterButton = [self cardButtonWithAction:@selector(toggle:)];
     _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    _masterButton.layer.cornerRadius = 20.0;
-    _masterButton.layer.cornerCurve = kCACornerCurveContinuous;
-    _masterButton.titleLabel.adjustsFontSizeToFitWidth = YES;
-    _masterButton.titleLabel.minimumScaleFactor = 0.75;
-    _masterButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.9];
-    [_masterButton setImage:[UIImage systemImageNamed:@"power" withConfiguration:small] forState:UIControlStateNormal];
-    _masterButton.imageEdgeInsets = UIEdgeInsetsMake(0, -2, 0, 2);
-    _masterButton.titleEdgeInsets = UIEdgeInsetsMake(0, 2, 0, -2);
-    _masterButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
-    [_masterButton addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_masterButton];
+    _masterGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"power" withConfiguration:big]];
+    _masterGlyph.contentMode = UIViewContentModeScaleAspectFit;
+    [_masterButton addSubview:_masterGlyph];
+    _masterLabel = [self cardLabelWithText:@"总开关"];
+    [_masterButton addSubview:_masterLabel];
 }
 
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated];[self refreshState];[self.view setNeedsLayout]; }
@@ -166,21 +161,18 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
         return;
     }
 
-    // 三键并排居中、间距一致：拍照 | 总开关 | 录像
+    // 三键并排居中、间距一致，且三块边框尺寸完全相同：拍照 | 总开关 | 录像
     CGFloat pad = 12.0, gap = 10.0;
     CGFloat avail = MAX(0.0, w - pad * 2.0 - gap * 2.0);
-    CGFloat masterW = floor(avail * 0.36);
-    CGFloat cardW = floor((avail - masterW) / 2.0);
+    CGFloat colW = floor(avail / 3.0);
     CGFloat cardH = MAX(64.0, h - 20.0);
-    CGFloat masterH = MIN(40.0, cardH);
-    CGFloat masterY = floor(10.0 + (cardH - masterH) / 2.0);
 
-    _photoButton.frame = CGRectMake(pad, 10.0, cardW, cardH);
-    _masterButton.frame = CGRectMake(pad + cardW + gap, masterY, masterW, masterH);
-    _videoButton.frame = CGRectMake(pad + cardW + gap + masterW + gap, 10.0, cardW, cardH);
+    _photoButton.frame = CGRectMake(pad, 10.0, colW, cardH);
+    _masterButton.frame = CGRectMake(pad + colW + gap, 10.0, colW, cardH);
+    _videoButton.frame = CGRectMake(pad + colW * 2.0 + gap * 2.0, 10.0, colW, cardH);
     [self layoutCardGlyph:_photoGlyph label:_photoLabel inCard:_photoButton];
     [self layoutCardGlyph:_videoGlyph label:_videoLabel inCard:_videoButton];
-    _masterButton.layer.cornerRadius = masterH / 2.0;
+    [self layoutCardGlyph:_masterGlyph label:_masterLabel inCard:_masterButton];
 }
 
 #pragma mark - 状态
@@ -233,10 +225,10 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     _photoButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
     _videoButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
 
-    _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.24 : 0.10];
-    [_masterButton setTitle:(enabled ? @"总开关：已开启" : @"总开关：已关闭") forState:UIControlStateNormal];
-    [_masterButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.82] forState:UIControlStateNormal];
-    _masterButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+    _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.20 : 0.10];
+    _masterGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
+    _masterLabel.text = enabled ? @"总开关 已开" : @"总开关 已关";
+    _masterLabel.textColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.95 : 0.70];
 }
 
 #pragma mark - CC 展开
