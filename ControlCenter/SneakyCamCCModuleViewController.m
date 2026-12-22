@@ -11,6 +11,8 @@ static NSString *const kSCActionPhoto = @"com.spark.SneakyCam.takephoto";
 static NSString *const kSCActionVideo = @"com.spark.SneakyCam.startstopvideo";
 static NSString *const kSCEnabledChanged = @"com.spark.SneakyCam.enabledchanged";
 static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
+static NSString *const kSCPhotoDone = @"com.spark.SneakyCam.photodone";
+static NSString *const kSCVideoState = @"com.spark.SneakyCam.videostate";
 
 @interface SneakyCamCCModuleViewController ()
 @property(nonatomic,strong) UIButton *button;
@@ -28,7 +30,29 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 @property(nonatomic,strong) UIButton *masterButton;
 @property(nonatomic,strong) UIImageView *masterGlyph;
 @property(nonatomic,strong) UILabel *masterLabel;
+
+// 动作高亮：拍照进行中 / 录像进行中
+@property(nonatomic,assign) BOOL photoBusy;
+@property(nonatomic,assign) BOOL videoActive;
+
+- (void)sc_handleStateNote:(NSString *)note;
+- (void)refreshState;
 @end
+
+static void SCStateNoteCallback(CFNotificationCenterRef center,
+                                void *observer,
+                                CFStringRef name,
+                                const void *object,
+                                CFDictionaryRef userInfo) {
+    SneakyCamCCModuleViewController *vc = (__bridge SneakyCamCCModuleViewController *)observer;
+    if (!vc) {
+        return;
+    }
+    NSString *note = (__bridge NSString *)name;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [vc sc_handleStateNote:note];
+    });
+}
 
 @implementation SneakyCamCCModuleViewController
 
@@ -41,6 +65,8 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 
     [self buildCollapsedTile];
     [self buildExpandedPanel];
+    [self sc_installStateObservers];
+    [self sc_syncVideoState];
     [self refreshState];
 }
 
@@ -131,6 +157,59 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated];[self refreshState];[self.view setNeedsLayout]; }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];[self.view setNeedsLayout]; }
+
+#pragma mark - 动作高亮
+
+- (void)sc_installStateObservers {
+    CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
+    for (NSString *note in @[kSCPhotoDone, kSCVideoState]) {
+        CFNotificationCenterAddObserver(darwin,
+                                        (__bridge const void *)self,
+                                        SCStateNoteCallback,
+                                        (__bridge CFStringRef)note,
+                                        NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+}
+
+- (void)dealloc {
+    CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
+    for (NSString *note in @[kSCPhotoDone, kSCVideoState]) {
+        CFNotificationCenterRemoveObserver(darwin, (__bridge const void *)self,
+                                           (__bridge CFStringRef)note, NULL);
+    }
+}
+
+// 录像状态以引擎写的状态文件为准，面板重开也能对上
+- (void)sc_syncVideoState {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/YinCamera.state.plist"];
+    self.videoActive = [state[@"video"] boolValue];
+}
+
+- (void)sc_handleStateNote:(NSString *)note {
+    if ([note isEqualToString:kSCPhotoDone]) {
+        self.photoBusy = NO;
+    } else if ([note isEqualToString:kSCVideoState]) {
+        [self sc_syncVideoState];
+    }
+    [self refreshState];
+}
+
+// 高亮底色 = 总开关开态那套暖白 + 深色图标文字
+- (void)sc_applyCard:(UIButton *)card
+               glyph:(UIImageView *)glyph
+               label:(UILabel *)label
+              active:(BOOL)active
+             enabled:(BOOL)enabled {
+    if (!card) {
+        return;
+    }
+    UIColor *warm = [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0];
+    UIColor *ink = [UIColor colorWithWhite:0.10 alpha:1.0];
+    card.backgroundColor = active ? warm : [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
+    glyph.tintColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
+    label.textColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:enabled ? 0.95 : 0.70];
+}
 
 #pragma mark - 布局
 
@@ -235,8 +314,25 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     }
 }
 
-- (void)takePhoto:(id)sender { [self fireActionVideo:NO]; }
-- (void)toggleVideo:(id)sender { [self fireActionVideo:YES]; }
+- (void)takePhoto:(id)sender {
+    [self fireActionVideo:NO];
+    // 点击即变白底，拍完（收到 photodone）再恢复；万一通知丢了 4 秒兜底
+    self.photoBusy = YES;
+    [self refreshState];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (self.photoBusy) {
+            self.photoBusy = NO;
+            [self refreshState];
+        }
+    });
+}
+- (void)toggleVideo:(id)sender {
+    [self fireActionVideo:YES];
+    // 乐观切换，真实状态随后由 videostate 通知校正（包含启动失败、被系统打断）
+    self.videoActive = !self.videoActive;
+    [self refreshState];
+}
 
 - (void)refreshState {
     BOOL enabled = [self isEnabled];
@@ -252,12 +348,10 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
         ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]
         : UIColor.clearColor;
 
-    _photoGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
-    _videoGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
-    _photoLabel.textColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.95 : 0.70];
-    _videoLabel.textColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.95 : 0.70];
-    _photoButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
-    _videoButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
+    [self sc_applyCard:_photoButton glyph:_photoGlyph label:_photoLabel
+                active:self.photoBusy enabled:enabled];
+    [self sc_applyCard:_videoButton glyph:_videoGlyph label:_videoLabel
+                active:self.videoActive enabled:enabled];
 
     _masterButton.backgroundColor = enabled
         ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]

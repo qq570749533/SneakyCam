@@ -81,6 +81,16 @@ extern "C" void SCDiagNote(NSString *key, NSString *value) {
         SCDiagNotes()[key] = text;
     }
     SCWriteDiagnostics(@"note");
+    // 拍照有结果（成功/失败）就告诉面板把高亮底色撤掉
+    if ([key isEqualToString:@"photoSaved"] || [key isEqualToString:@"photoSaveFail"] ||
+        [key isEqualToString:@"photoFail"]) {
+        @try {
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 CFSTR("com.spark.SneakyCam.photodone"),
+                                                 NULL, NULL, true);
+        } @catch (NSException *exception) {
+        }
+    }
 }
 
 static void SCWriteDiagnostics(NSString *stage) {

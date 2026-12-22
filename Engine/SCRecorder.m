@@ -1076,6 +1076,13 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         chmod(SCEngineStateFilePath.fileSystemRepresentation, 0666);
     } @catch (NSException *exception) {
     }
+    // 通知控制中心展开面板刷新「录像中」高亮
+    @try {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFSTR("com.spark.SneakyCam.videostate"),
+                                             NULL, NULL, true);
+    } @catch (NSException *exception) {
+    }
 }
 
 #pragma mark - 录制控制入口
