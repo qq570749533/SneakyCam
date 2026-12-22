@@ -45,17 +45,32 @@ find "$WORK/root" \( -name '*.dylib' -o -path '*/SneakyCam.bundle/SneakyCam' -o 
     codesign -f -s - --digest-algorithm sha256 -i "$(basename "$f")" "$f" >/dev/null 2>&1 || echo "签名失败: $f"
 done
 
-# control.tar.gz / data.tar.gz（GNU tar 用 --owner，bsdtar 用 --uid）
+# control.tar.xz / data.tar.xz（GNU tar 用 --owner，bsdtar 用 --uid；统一 ustar）
 if tar --version 2>/dev/null | grep -q 'GNU tar'; then
     TAR_OWN="--owner=0 --group=0"
 else
     TAR_OWN="--uid 0 --gid 0"
 fi
 printf '2.0\n' > "$WORK/pkg/debian-binary"
-(cd "$WORK/root/DEBIAN" && COPYFILE_DISABLE=1 tar $TAR_OWN -czf "$WORK/pkg/control.tar.gz" ./control)
-(cd "$WORK/root" && COPYFILE_DISABLE=1 tar $TAR_OWN -czf "$WORK/pkg/data.tar.gz" ./DEBIAN ./Library)
+(cd "$WORK/root/DEBIAN" && COPYFILE_DISABLE=1 tar $TAR_OWN --format=ustar -cJf "$WORK/pkg/control.tar.xz" ./control)
+(cd "$WORK/root" && COPYFILE_DISABLE=1 tar $TAR_OWN --format=ustar -cJf "$WORK/pkg/data.tar.xz" ./DEBIAN ./Library)
 
 mkdir -p packages
 rm -f "packages/$PKG"
-(cd "$WORK/pkg" && ar rcs "$ROOT/packages/$PKG" debian-binary control.tar.gz data.tar.gz)
+# 手写 ar 归档：macOS 的 ar 会写 BSD 扩展名，dpkg 不认
+python3 - "$ROOT/packages/$PKG" "$WORK/pkg/debian-binary" "$WORK/pkg/control.tar.xz" "$WORK/pkg/data.tar.xz" <<'PY_AR'
+import sys, os
+out, members = sys.argv[1], sys.argv[2:]
+with open(out, 'wb') as fp:
+    fp.write(b'!<arch>\n')
+    for path in members:
+        data = open(path, 'rb').read()
+        name = os.path.basename(path)
+        header = ('%-16s%-12d%-6d%-6d%-8s%-10d`\n' % (name, 0, 0, 0, '100644', len(data))).encode()
+        assert len(header) == 60, header
+        fp.write(header)
+        fp.write(data)
+        if len(data) % 2:
+            fp.write(b'\n')
+PY_AR
 echo "已生成 packages/$PKG"
