@@ -38,6 +38,8 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     // 系统自带传感器绿点：由「状态栏指示」控制，去掉这条就是完全隐身
     out[@"showPrivacyIndicator"] = @(SC_BOOL(@"StatusBarIndicators", NO));
     out[@"disableIfPlayback"] = @(SC_BOOL(@"DisableIfPlayback", NO));
+    // 录制指示点：SCStatusDot 从快照里读这个键，漏了就会被当成永远关闭
+    out[@"RecordingIndicator"] = @(SC_BOOL(@"RecordingIndicator", NO));
 
     // 存相册还是存 Camera 文件夹：UI 用 SaveToRoot，引擎用 saveToPhotos，语义相反
     out[@"saveToPhotos"] = @(!SC_BOOL(@"SaveToRoot", NO));
@@ -72,11 +74,17 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"cameraPosition"] = @(front ? 1 : 0);
     out[@"ultraWide"] = @(SC_BOOL(@"UltraWide", NO));
 
+    #define SC_NUM(key, def) ({ id _v = prefs[key]; NSNumber *_n = nil; \
+        if ([_v isKindOfClass:[NSNumber class]]) _n = _v; \
+        else if ([_v isKindOfClass:[NSString class]]) { double _d = [(NSString *)_v doubleValue]; \
+            if ([(NSString *)_v length] > 0) _n = @(_d); } \
+        _n ?: (def); })
+
     out[@"hapticEnabled"] = @(SC_BOOL(@"HapticFeedback", YES));
-    out[@"hapticStrength"] = SC_PREF(@"HapticStrength", @2);
-    out[@"videoStartHapticCount"] = SC_PREF(@"VideoStartHapticCount", @2);
-    out[@"videoStopHapticCount"] = SC_PREF(@"VideoStopHapticCount", @1);
-    out[@"longPressDuration"] = SC_PREF(@"LongPressDuration", @0.5);
+    out[@"hapticStrength"] = SC_NUM(@"HapticStrength", @2);
+    out[@"videoStartHapticCount"] = SC_NUM(@"VideoStartHapticCount", @2);
+    out[@"videoStopHapticCount"] = SC_NUM(@"VideoStopHapticCount", @1);
+    out[@"longPressDuration"] = SC_NUM(@"LongPressDuration", @0.5);
 
     // 音量键：新 UI 是「动作 → 触发器」（拍照/录像/切镜头 各挂一个手势），
     // 老版本是「触发器 → 动作」四个槽位，这里对新键做兼容回退。
@@ -119,6 +127,7 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     #undef SC_TRIGGER_OK
     [out addEntriesFromDictionary:triggers];
 
+    #undef SC_NUM
     #undef SC_PREF
     #undef SC_BOOL
     return out;

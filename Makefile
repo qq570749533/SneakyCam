@@ -17,7 +17,7 @@ SC_COMMON_CFLAGS = -fobjc-arc -Wno-unused-variable -Wno-unused-value \
 
 TWEAK_NAME = SneakyCamCore
 SneakyCamCore_FILES = Engine/SCInstall.mm Engine/SCConfig.m Engine/SCController.m \
-    Engine/SCGestureHandler.m Engine/SCIndicatorHook.m Engine/SCKeyState.m Engine/SCStatusDot.m Engine/SCCameraAuth.m \
+    Engine/SCGestureHandler.m Engine/SCKeyState.m Engine/SCStatusDot.m Engine/SCCameraAuth.m \
     Engine/SCRecorder.m Engine/SCCompat.m SCPaths.m
 SneakyCamCore_CFLAGS = $(SC_COMMON_CFLAGS) $(SC_PAC_CFLAGS)
 SneakyCamCore_FRAMEWORKS = Foundation UIKit AVFoundation AVFAudio Photos \

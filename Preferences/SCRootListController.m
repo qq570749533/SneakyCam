@@ -4,6 +4,8 @@
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <objc/runtime.h>
+#import <signal.h>
+#import <errno.h>
 
 @interface SCRootListController : PSListController <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic, strong) NSTimer *scRecentTimer;
@@ -55,7 +57,7 @@
     else if ([last isEqualToString:@"video"]) text = @"已触发录像开关";
     else if ([last isEqualToString:@"switch"]) text = @"已切换摄像头";
     else if ([last isEqualToString:@"lock-stop"]) text = @"锁屏已停止录像";
-    if ([diag[@"recording"] boolValue]) {
+    if ([self sc_liveRecording]) {
         text = @"正在录像中";
     }
     if (diag[@"photoFail"]) {
@@ -64,6 +66,21 @@
         text = [NSString stringWithFormat:@"录像失败：%@", diag[@"videoFail"]];
     }
     return text;
+}
+
+- (BOOL)sc_liveRecording {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/YinCamera.state.plist"];
+    if (![state isKindOfClass:[NSDictionary class]] || ![state[@"video"] boolValue]) {
+        return NO;
+    }
+    int owner = [state[@"videoOwner"] intValue];
+    if (owner <= 0) {
+        return YES;
+    }
+    if (kill(owner, 0) == 0 || errno == EPERM) {
+        return YES;
+    }
+    return NO;
 }
 
 - (void)sc_refreshRecentOperation {
@@ -218,12 +235,9 @@
             [text appendFormat:@"格式设置：%@\n", diag[@"fmtApplyFail"]];
         }
         if (diag[@"fmtList"]) {
-            [text appendFormat:@"可选格式：%@\n", diag[@"fmtList"]];
+            [text appendFormat:@"设备格式：%@\n", diag[@"fmtList"]];
         }
-        if (diag[@"videoFPSFail"]) {
-            [text appendFormat:@"帧率设置：%@\n", diag[@"videoFPSFail"]];
-        }
-        [text appendFormat:@"正在录制：%@\n", [diag[@"recording"] boolValue] ? @"是" : @"否"];
+        [text appendFormat:@"正在录制：%@\n", [self sc_liveRecording] ? @"是" : @"否"];
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }

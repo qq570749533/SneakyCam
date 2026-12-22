@@ -1,8 +1,8 @@
 #import "SCGestureHandler.h"
 
-extern void SCDiagNote(NSString *key, NSString *value);
 #import "SCConfig.h"
 #import "SCKeyState.h"
+#import "SCDiag.h"
 #import "SCRecorder.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <mach/mach_time.h>

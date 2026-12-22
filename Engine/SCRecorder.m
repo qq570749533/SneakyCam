@@ -1,7 +1,7 @@
 #import "SCRecorder.h"
+#import "SCDiag.h"
 
 #import "SCPaths.h"
-extern void SCDiagNote(NSString *key, NSString *value);
 #import "SCConfig.h"
 #import "SCCompat.h"
 
@@ -324,7 +324,22 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     return discoverySession.devices.firstObject;
 }
 
-- (AVCaptureSessionPreset)sc_engine_presetFromQuality {
+- (NSString *)sc_engine_qualityPreset {
+    NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
+    if (quality == 3) {
+        return AVCaptureSessionPreset3840x2160;
+    }
+    if (quality == 2) {
+        return AVCaptureSessionPreset640x480;
+    }
+    if (quality == 1) {
+        return AVCaptureSessionPreset1280x720;
+    }
+    return AVCaptureSessionPreset1920x1080;
+}
+
+// 当前实际该用的档位：本次降级尝试 > 上次跑通的档位 > 设置里的画质
+- (NSString *)sc_engine_effectivePreset {
     if (self.forcedPreset) {
         return self.forcedPreset;
     }
@@ -332,15 +347,11 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         self.stickyTierQuality == [self sc_engine_cfgInt:@"videoQuality" def:0]) {
         return self.stickyTierPreset;
     }
-    NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
-    if (quality == 3) {
-        return AVCaptureSessionPreset3840x2160;
-    } else if (quality == 2) {
-        return AVCaptureSessionPreset640x480;
-    } else if (quality == 1) {
-        return AVCaptureSessionPreset1280x720;
-    }
-    return AVCaptureSessionPreset1920x1080;
+    return [self sc_engine_qualityPreset];
+}
+
+- (AVCaptureSessionPreset)sc_engine_presetFromQuality {
+    return [self sc_engine_effectivePreset];
 }
 
 - (NSInteger)sc_engine_configuredFPS {
@@ -359,23 +370,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (CGSize)sc_engine_targetVideoSize {
-    NSString *tier = self.forcedPreset;
-    if (!tier && self.stickyTierPreset &&
-        self.stickyTierQuality == [self sc_engine_cfgInt:@"videoQuality" def:0]) {
-        tier = self.stickyTierPreset;
-    }
-    if (tier) {
-        return [self sc_engine_sizeForPreset:tier];
-    }
-    NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
-    if (quality == 1) {
-        return CGSizeMake(1280, 720);
-    } else if (quality == 3) {
-        return CGSizeMake(3840, 2160);
-    } else if (quality == 2) {
-        return CGSizeMake(640, 480);
-    }
-    return CGSizeMake(1920, 1080);
+    return [self sc_engine_sizeForPreset:[self sc_engine_effectivePreset]];
 }
 
 - (NSString *)sc_engine_tierNameForPreset:(NSString *)preset {
@@ -478,29 +473,19 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     }
 
-    // 诊断：把同尺寸以上的候选格式与各自上限帧率列出来，便于判断系统到底有没有高帧率格式
-    NSMutableOrderedSet<NSString *> *listing = [NSMutableOrderedSet orderedSet];
+    // 诊断：只列各档位能到的最高帧率，够判断「设备有没有 240」即可
+    NSMutableOrderedSet<NSString *> *tiers = [NSMutableOrderedSet orderedSet];
     for (AVCaptureDeviceFormat *format in device.formats) {
         CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
-        if (MIN(dimensions.width, dimensions.height) < 700) {
+        NSInteger shortSide = MIN(dimensions.width, dimensions.height);
+        if (shortSide < 700) {
             continue;
         }
-        NSInteger maxFPS = [self sc_engine_maxFPSForFormat:format];
-        if (maxFPS < 60) {
-            continue;
-        }
-        [listing addObject:[NSString stringWithFormat:@"%dx%d@%ld",
-                            dimensions.width, dimensions.height, (long)maxFPS]];
-        if (listing.count >= 10) {
-            break;
-        }
+        NSString *tier = shortSide >= 2000 ? @"4K" : (shortSide >= 1000 ? @"1080p" : @"720p");
+        [tiers addObject:[NSString stringWithFormat:@"%@@%ld", tier,
+                          (long)[self sc_engine_maxFPSForFormat:format]]];
     }
-    extern void SCDiagNote(NSString *, NSString *);
-    SCDiagNote(@"fmtList", [[listing array] componentsJoinedByString:@","]);
-    SCDiagNote(@"fmtPick", [NSString stringWithFormat:@"%dx%d@%ld",
-                            (int)MAX(targetSize.width, targetSize.height),
-                            (int)MIN(targetSize.width, targetSize.height),
-                            (long)fps]);
+    SCDiagNote(@"fmtList", [[tiers array] componentsJoinedByString:@" "]);
 
     if (exactFormat) {
         return exactFormat;
@@ -579,8 +564,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             if (format && device.formats && [device.formats containsObject:format]) {
                 device.activeFormat = format;
             }
-            extern void SCDiagNote(NSString *, NSString *);
-            if (format && device.activeFormat != format) {
+                    if (format && device.activeFormat != format) {
                 CMVideoDimensions wantDims = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
                 CMVideoDimensions gotDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
                 SCDiagNote(@"fmtApplyFail",
@@ -594,15 +578,11 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
             NSInteger shortSide = MIN(dims.width, dims.height);
             NSString *tier = shortSide >= 2000 ? @"4K" : (shortSide >= 1000 ? @"1080p" : (shortSide >= 700 ? @"720p" : @"480p"));
-            extern void SCDiagNote(NSString *, NSString *);
-            SCDiagNote(@"actualFormat",
+                    SCDiagNote(@"actualFormat",
                        [NSString stringWithFormat:@"%@@%ld", tier, (long)bestFPS]);
             NSInteger fmtMax = [self sc_engine_maxFPSForFormat:device.activeFormat];
             SCDiagNote(@"actualFormatDetail",
                        [NSString stringWithFormat:@"%dx%d 上限%ld帧", dims.width, dims.height, (long)fmtMax]);
-            if (bestFPS <= 0) {
-                SCDiagNote(@"videoFPSFail", @"帧率设置未生效");
-            }
         } @catch (NSException *exception) {
         }
         [device unlockForConfiguration];
@@ -1572,7 +1552,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                                       AVCaptureSessionPreset1280x720,
                                       AVCaptureSessionPreset640x480];
     NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
-    NSUInteger startIndex = quality == 3 ? 0 : (quality == 1 ? 2 : (quality == 2 ? 3 : 1));
+    NSUInteger startIndex = (NSUInteger)MAX(0, (NSInteger)[allTiers indexOfObject:[self sc_engine_qualityPreset]]);
     NSMutableArray<NSString *> *tiers = [NSMutableArray array];
     if (self.stickyTierPreset && self.stickyTierQuality == quality) {
         [tiers addObject:self.stickyTierPreset];

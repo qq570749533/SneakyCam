@@ -7,12 +7,15 @@
 #import <sys/stat.h>
 
 #import "SCConfig.h"
+#import "SCDiag.h"
 #import "SCController.h"
 #import "SCGestureHandler.h"
-#import "SCIndicatorHook.h"
 #import "SCStatusDot.h"
 #import "SCCameraAuth.h"
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
 #import "SCRecorder.h"
 
 #pragma mark - 进程识别
@@ -51,7 +54,7 @@ static void SCWriteDiagnostics(NSString *stage);
 static BOOL SCVolumeHooksInstalled;
 static NSInteger SCDiagPressUp, SCDiagPressDown;
 static NSString *SCDiagLastAction;
-static BOOL SCDiagInstalled, SCDiagIndicatorInstalled, SCDiagDotInstalled;
+static BOOL SCDiagInstalled;
 
 // 常驻键值：每次写盘都整体重建 plist，所以这些必须单独留着，不能写完就清
 static NSMutableDictionary<NSString *, NSString *> *SCDiagNotes(void) {
@@ -103,8 +106,6 @@ static void SCWriteDiagnostics(NSString *stage) {
         info[@"enter"] = @(SCDiagInstalled);
         info[@"enabled"] = @([config sc_engine_isEnabled]);
         info[@"volumeHooks"] = @(SCVolumeHooksInstalled);
-        info[@"indicatorHook"] = @(SCDiagIndicatorInstalled);
-        info[@"statusDot"] = @(SCDiagDotInstalled);
         info[@"pressUp"] = @(SCDiagPressUp);
         info[@"pressDown"] = @(SCDiagPressDown);
         info[@"videoTrigger"] = [config sc_engine_stringForKey:@"videoTrigger" defaultValue:@"?"] ?: @"?";
@@ -120,6 +121,37 @@ static void SCWriteDiagnostics(NSString *stage) {
         }
     } @catch (NSException *exception) {
     }
+}
+
+#pragma mark - 快门音
+
+// 系统快门音是进程内 AudioServicesPlaySystemSound(1108) 播的；
+// 只在我们拍照后的几秒窗内静音，避免影响系统相机和别的 App
+static double SCMuteShutterUntil = 0;
+static void (*SCOriginalPlaySystemSound)(SystemSoundID);
+
+static void SCPlaySystemSound(SystemSoundID soundID) {
+    if (soundID == 1108 && SCMuteShutterUntil > 0 && CACurrentMediaTime() < SCMuteShutterUntil) {
+        return;
+    }
+    if (SCOriginalPlaySystemSound) {
+        SCOriginalPlaySystemSound(soundID);
+    }
+}
+
+static void SCInstallShutterMuteHook(void) {
+    if (SCOriginalPlaySystemSound) {
+        return;
+    }
+    // 运行期从 substrate/libhooker 取符号，避免链接期硬依赖
+    typedef void (*SCMSHookFunction)(void *, void *, void **);
+    SCMSHookFunction hookFunction = (SCMSHookFunction)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (!hookFunction) {
+        return;
+    }
+    hookFunction((void *)AudioServicesPlaySystemSound,
+                 (void *)SCPlaySystemSound,
+                 (void **)&SCOriginalPlaySystemSound);
 }
 
 #pragma mark - 动作分发
@@ -163,6 +195,9 @@ static void SCInstallVolumeHooks(void);
 
 static void SCFirePhoto(void) {
     SCDiagLastAction = @"photo";
+    if ([[SCEngineConfig sc_engine_shared] sc_engine_boolForKey:@"photoSilent" defaultValue:NO]) {
+        SCMuteShutterUntil = CACurrentMediaTime() + 4.0;
+    }
     SCDiagClearNotes(@[@"photoSaved", @"photoFail", @"photoSaveFail"]);
     if (!SCEngineActionsAllowed()) {
         SCDiagNote(@"skip", @"photo:总开关关或正在播放");
@@ -682,12 +717,6 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         }
 
         @try {
-            AVAuthorizationStatus realCamera =
-                [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
-            AVAuthorizationStatus realMic =
-                [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-            SCDiagNote(@"tccBefore", [NSString stringWithFormat:@"camera=%ld mic=%ld",
-                                      (long)realCamera, (long)realMic]);
             [[SCCameraAuth class] sc_auth_install];
         } @catch (NSException *exception) {
         }
@@ -697,7 +726,11 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         @try {
             [[SCStatusDot sc_dot_shared] sc_dot_install];
-            SCDiagDotInstalled = YES;
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            SCInstallShutterMuteHook();
         } @catch (NSException *exception) {
         }
 
