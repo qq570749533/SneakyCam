@@ -53,7 +53,7 @@ else
 fi
 printf '2.0\n' > "$WORK/pkg/debian-binary"
 (cd "$WORK/root/DEBIAN" && COPYFILE_DISABLE=1 tar $TAR_OWN --format=ustar -cJf "$WORK/pkg/control.tar.xz" ./control)
-(cd "$WORK/root" && COPYFILE_DISABLE=1 tar $TAR_OWN --format=ustar -cJf "$WORK/pkg/data.tar.xz" ./DEBIAN ./Library)
+(cd "$WORK/root" && COPYFILE_DISABLE=1 tar $TAR_OWN --format=ustar -cJf "$WORK/pkg/data.tar.xz" ./Library)
 
 mkdir -p packages
 rm -f "packages/$PKG"
