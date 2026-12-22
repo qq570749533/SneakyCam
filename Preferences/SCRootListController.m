@@ -214,6 +214,12 @@
             [text appendFormat:@"实际录像：%@%@\n", diag[@"actualFormat"],
                                detail.length ? [NSString stringWithFormat:@"（%@）", detail] : @""];
         }
+        if (diag[@"fmtApplyFail"]) {
+            [text appendFormat:@"格式设置：%@\n", diag[@"fmtApplyFail"]];
+        }
+        if (diag[@"fmtList"]) {
+            [text appendFormat:@"可选格式：%@\n", diag[@"fmtList"]];
+        }
         if (diag[@"videoFPSFail"]) {
             [text appendFormat:@"帧率设置：%@\n", diag[@"videoFPSFail"]];
         }

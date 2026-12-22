@@ -478,6 +478,30 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     }
 
+    // 诊断：把同尺寸以上的候选格式与各自上限帧率列出来，便于判断系统到底有没有高帧率格式
+    NSMutableOrderedSet<NSString *> *listing = [NSMutableOrderedSet orderedSet];
+    for (AVCaptureDeviceFormat *format in device.formats) {
+        CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+        if (MIN(dimensions.width, dimensions.height) < 700) {
+            continue;
+        }
+        NSInteger maxFPS = [self sc_engine_maxFPSForFormat:format];
+        if (maxFPS < 60) {
+            continue;
+        }
+        [listing addObject:[NSString stringWithFormat:@"%dx%d@%ld",
+                            dimensions.width, dimensions.height, (long)maxFPS]];
+        if (listing.count >= 10) {
+            break;
+        }
+    }
+    extern void SCDiagNote(NSString *, NSString *);
+    SCDiagNote(@"fmtList", [[listing array] componentsJoinedByString:@","]);
+    SCDiagNote(@"fmtPick", [NSString stringWithFormat:@"%dx%d@%ld",
+                            (int)MAX(targetSize.width, targetSize.height),
+                            (int)MIN(targetSize.width, targetSize.height),
+                            (long)fps]);
+
     if (exactFormat) {
         return exactFormat;
     }
@@ -554,6 +578,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         @try {
             if (format && device.formats && [device.formats containsObject:format]) {
                 device.activeFormat = format;
+            }
+            extern void SCDiagNote(NSString *, NSString *);
+            if (format && device.activeFormat != format) {
+                CMVideoDimensions wantDims = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+                CMVideoDimensions gotDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
+                SCDiagNote(@"fmtApplyFail",
+                           [NSString stringWithFormat:@"想设%dx%d，实际%dx%d",
+                            wantDims.width, wantDims.height, gotDims.width, gotDims.height]);
             }
             NSInteger bestFPS = [self sc_engine_bestFPSForFormat:device.activeFormat preferred:fps];
             CMTime frameDuration = CMTimeMake(1, (int32_t)bestFPS);
