@@ -565,6 +565,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             extern void SCDiagNote(NSString *, NSString *);
             SCDiagNote(@"actualFormat",
                        [NSString stringWithFormat:@"%@@%ld", tier, (long)bestFPS]);
+            NSInteger fmtMax = [self sc_engine_maxFPSForFormat:device.activeFormat];
+            SCDiagNote(@"actualFormatDetail",
+                       [NSString stringWithFormat:@"%dx%d 上限%ld帧", dims.width, dims.height, (long)fmtMax]);
+            if (bestFPS <= 0) {
+                SCDiagNote(@"videoFPSFail", @"帧率设置未生效");
+            }
         } @catch (NSException *exception) {
         }
         [device unlockForConfiguration];
@@ -669,16 +675,11 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 
     AVCaptureSession *session = [[AVCaptureSession alloc] init];
-    AVCaptureDeviceFormat *format = nil;
-    if (!self.forcedPreset) {
-        format = [self sc_engine_bestFormatForDevice:device];
-        if (format && [session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
-            session.sessionPreset = AVCaptureSessionPresetInputPriority;
-        } else {
-            session.sessionPreset = [self sc_engine_presetFromQuality];
-        }
+    AVCaptureDeviceFormat *format = [self sc_engine_bestFormatForDevice:device];
+    if (format && [session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+        session.sessionPreset = AVCaptureSessionPresetInputPriority;
     } else {
-        session.sessionPreset = self.forcedPreset;
+        session.sessionPreset = self.forcedPreset ?: [self sc_engine_presetFromQuality];
     }
 
     NSError *error = nil;

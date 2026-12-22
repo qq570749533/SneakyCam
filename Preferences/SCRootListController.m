@@ -210,7 +210,12 @@
             [text appendFormat:@"上次降级：%@ 启动失败\n", diag[@"videoTierFail"]];
         }
         if (diag[@"actualFormat"]) {
-            [text appendFormat:@"实际录像：%@\n", diag[@"actualFormat"]];
+            NSString *detail = diag[@"actualFormatDetail"];
+            [text appendFormat:@"实际录像：%@%@\n", diag[@"actualFormat"],
+                               detail.length ? [NSString stringWithFormat:@"（%@）", detail] : @""];
+        }
+        if (diag[@"videoFPSFail"]) {
+            [text appendFormat:@"帧率设置：%@\n", diag[@"videoFPSFail"]];
         }
         [text appendFormat:@"正在录制：%@\n", [diag[@"recording"] boolValue] ? @"是" : @"否"];
         if (diag[@"photoSaved"]) {
