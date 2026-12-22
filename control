@@ -15,5 +15,5 @@ Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
 Replaces: com.poq.sneakycam
 Conflicts: com.poq.sneakycam
 Architecture: iphoneos-arm64e
-Version: 2.2.9
+Version: 2.2.10
 icon: https://huayuarc.github.io/icon/SneakyCam.png
