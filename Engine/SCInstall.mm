@@ -2,6 +2,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <unistd.h>
 #import <sys/stat.h>
 
@@ -9,6 +10,7 @@
 #import "SCController.h"
 #import "SCGestureHandler.h"
 #import "SCIndicatorHook.h"
+#import "SCStatusDot.h"
 #import "SCRecorder.h"
 
 #pragma mark - 进程识别
@@ -41,22 +43,57 @@ static BOOL SCIsSpringBoardProcess(void) {
 
 #pragma mark - 动作分发
 
+// 「播放音视频时禁用」用 SpringBoard 自己的播放状态判断，拿不到就当没在播
+static BOOL SCIsMediaPlaying(void) {
+    @try {
+        Class mediaClass = NSClassFromString(@"SBMediaController");
+        if (!mediaClass) {
+            return NO;
+        }
+        id controller = nil;
+        if ([mediaClass respondsToSelector:@selector(sharedInstance)]) {
+            controller = ((id (*)(id, SEL))objc_msgSend)(mediaClass, @selector(sharedInstance));
+        }
+        if (!controller) {
+            return NO;
+        }
+        if ([controller respondsToSelector:@selector(isPlaying)]) {
+            return ((BOOL (*)(id, SEL))objc_msgSend)(controller, @selector(isPlaying));
+        }
+        id value = [controller valueForKey:@"isPlaying"];
+        return [value isKindOfClass:[NSNumber class]] && [value boolValue];
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
+static BOOL SCEngineActionsAllowed(void) {
+    SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
+    if (![config sc_engine_isEnabled]) {
+        return NO;
+    }
+    if ([config sc_engine_boolForKey:@"disableIfPlayback" defaultValue:NO] && SCIsMediaPlaying()) {
+        return NO;
+    }
+    return YES;
+}
+
 static void SCFirePhoto(void) {
-    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+    if (!SCEngineActionsAllowed()) {
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_capturePhoto];
 }
 
 static void SCFireVideo(void) {
-    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+    if (!SCEngineActionsAllowed()) {
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_toggleVideo];
 }
 
 static void SCFireSwitchCamera(void) {
-    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+    if (!SCEngineActionsAllowed()) {
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_switchCamera];
@@ -388,6 +425,11 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         @try {
             [[SCEngineIndicatorHook sc_engine_shared] sc_engine_install];
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            [[SCStatusDot sc_dot_shared] sc_dot_install];
         } @catch (NSException *exception) {
         }
     }

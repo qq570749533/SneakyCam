@@ -33,7 +33,8 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"photoSilent"] = @(SC_BOOL(@"PhotoSilent", YES));
     out[@"videoStabilization"] = @(SC_BOOL(@"VideoStabilizationEnabled", NO));
     out[@"keepLockScreenRecording"] = @(SC_BOOL(@"LockScreenKeepRecording", YES));
-    out[@"showPrivacyIndicator"] = @(SC_BOOL(@"RecordingIndicator", YES));
+    // 系统自带传感器绿点：由「状态栏指示」控制，去掉这条就是完全隐身
+    out[@"showPrivacyIndicator"] = @(SC_BOOL(@"StatusBarIndicators", YES));
     out[@"disableIfPlayback"] = @(SC_BOOL(@"DisableIfPlayback", NO));
 
     // 存相册还是存 Camera 文件夹：UI 用 SaveToRoot，引擎用 saveToPhotos，语义相反
@@ -74,12 +75,14 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
                                      @"none", @"videoTrigger",
                                      @"none", @"photoTrigger",
                                      @"none", @"cameraSwitchTrigger", nil];
-    NSArray<NSArray<NSString *> *> *slots = @[
+    // 「使用音量键」总闸关掉时，四个槽位一律不挂动作
+    BOOL useVolumeButtons = SC_BOOL(@"UseVolumeButtons", YES);
+    NSArray<NSArray<NSString *> *> *slots = useVolumeButtons ? @[
         @[SC_PREF(@"VolumeUpAction", @"video"), @"double-up"],
         @[SC_PREF(@"VolumeDownAction", @"photo"), @"double-down"],
         @[SC_PREF(@"VolumeUpLongAction", @"switch"), @"long-up"],
         @[SC_PREF(@"VolumeDownLongAction", @"off"), @"long-down"],
-    ];
+    ] : @[];
     for (NSArray<NSString *> *slot in slots) {
         NSString *action = slot[0];
         NSString *triggerName = slot[1];
