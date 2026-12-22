@@ -61,7 +61,13 @@
     [text appendFormat:@"音量键：%@\n", volumeOn ? @"启用" : @"禁用"];
     [text appendFormat:@"音量加：短按 %@ / 长按 %@\n", prefs[@"VolumeUpAction"] ?: @"video", prefs[@"VolumeUpLongAction"] ?: @"switch"];
     [text appendFormat:@"音量减：短按 %@ / 长按 %@\n", prefs[@"VolumeDownAction"] ?: @"photo", prefs[@"VolumeDownLongAction"] ?: @"off"];
-    [text appendFormat:@"帧率 / 画质：%@ / %@\n", prefs[@"FrameRate"] ?: @"60", prefs[@"VideoQuality"] ?: @"1080p"];
+    NSString *qualityRaw = prefs[@"VideoQuality"] ?: @"1080p";
+    NSString *qualityName = qualityRaw;
+    if ([qualityRaw containsString:@"3840x2160"]) qualityName = @"4K";
+    else if ([qualityRaw containsString:@"1920x1080"]) qualityName = @"1080p";
+    else if ([qualityRaw containsString:@"1280x720"]) qualityName = @"720p";
+    else if ([qualityRaw containsString:@"640x480"]) qualityName = @"480p";
+    [text appendFormat:@"帧率 / 画质：%@ 帧 / %@\n", prefs[@"FrameRate"] ?: @"60", qualityName];
     [text appendFormat:@"保存位置：%@\n", [prefs[@"SaveToRoot"] boolValue] ? @"/var/mobile/Media/Camera" : @"系统相册"];
     [text appendFormat:@"\n越狱根：%@\n偏好文件：%@", jailbreakRoot, SCPreferencePath()];
 
@@ -116,10 +122,11 @@
         } else {
             [text appendString:@"\n\n[采集进程注入] 无记录（SneakySupport 没进 cameracaptured/mediaserverd）"];
         }
-        BOOL daemonInjected = [supportLog containsString:@"cameracaptured"];
-        if (!daemonInjected) {
-            [text appendString:@"\n\n⚠️ 采集服务未注入：相机采集会被系统按「后台使用相机」直接打断。"
-                               @"开机后一直在跑的守护进程不会随 respring 加载，需要完整重启一次设备才会生效。"];
+        BOOL interrupted = [supportLog containsString:@"cameracaptured"] ||
+            [[diag[@"sessionEvent"] description] containsString:@"WasInterrupted"];
+        if (interrupted) {
+            [text appendString:@"\n\n提示：出现过采集被系统打断（后台使用相机）。"
+                               @"如拍照录像无反应，先完整重启一次设备让采集服务重新加载。"];
         }
     } else {
         [text appendString:@"\n\n[SpringBoard] 未找到运行态诊断文件（主插件可能没加载）"];
