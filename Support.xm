@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <unistd.h>
+#import <sys/stat.h>
 
 @interface NSObject (SneakyCapturePrivate)
 - (NSString *)applicationID;
