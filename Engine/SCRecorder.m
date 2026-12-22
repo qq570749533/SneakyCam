@@ -980,14 +980,17 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     } else if ([eventName isEqualToString:@"videoStart"]) {
         intensity = 1.0;
         duration = 0.20;
-        repeatCount = MAX(1, MIN(3, [self sc_engine_cfgInt:@"videoStartHapticCount" def:2]));
+        repeatCount = MAX(0, MIN(3, [self sc_engine_cfgInt:@"videoStartHapticCount" def:2]));
     } else if ([eventName isEqualToString:@"video"]) {
         intensity = 1.0;
         duration = 0.20;
-        repeatCount = MAX(1, MIN(3, [self sc_engine_cfgInt:@"videoStopHapticCount" def:1]));
+        repeatCount = MAX(0, MIN(3, [self sc_engine_cfgInt:@"videoStopHapticCount" def:1]));
     } else {
         intensity = 1.0;
         duration = 0.20;
+    }
+    if (repeatCount <= 0) {
+        return;
     }
     NSInteger strength = [self sc_engine_cfgInt:@"hapticStrength" def:2];
     double scale = strength <= 0 ? 0.3 : (strength == 1 ? 0.6 : 1.0);

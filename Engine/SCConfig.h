@@ -71,28 +71,45 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"videoStopHapticCount"] = SC_PREF(@"VideoStopHapticCount", @1);
     out[@"longPressDuration"] = SC_PREF(@"LongPressDuration", @0.5);
 
-    // 音量键：UI 是「加/减 短按」+「加/减 长按」四个动作，引擎是三条 trigger，
-    // 这里按顺序展开，后写的覆盖先写的（同一手势只能挂一个动作）。
+    // 音量键：新 UI 是「动作 → 触发器」（拍照/录像/切镜头 各挂一个手势），
+    // 老版本是「触发器 → 动作」四个槽位，这里对新键做兼容回退。
+    #define SC_TRIGGER_OK(v) ([v isKindOfClass:[NSString class]] && \
+        ([(NSString *)v isEqualToString:@"none"] || [(NSString *)v isEqualToString:@"long-up"] || \
+         [(NSString *)v isEqualToString:@"long-down"] || [(NSString *)v isEqualToString:@"double-up"] || \
+         [(NSString *)v isEqualToString:@"double-down"]))
+
+    BOOL useVolumeButtons = SC_BOOL(@"UseVolumeButtons", YES);
     NSMutableDictionary *triggers = [NSMutableDictionary dictionaryWithObjectsAndKeys:
                                      @"none", @"videoTrigger",
                                      @"none", @"photoTrigger",
                                      @"none", @"cameraSwitchTrigger", nil];
-    // 「使用音量键」总闸关掉时，四个槽位一律不挂动作
-    BOOL useVolumeButtons = SC_BOOL(@"UseVolumeButtons", YES);
-    NSArray<NSArray<NSString *> *> *slots = useVolumeButtons ? @[
-        @[SC_PREF(@"VolumeUpAction", @"video"), @"double-up"],
-        @[SC_PREF(@"VolumeDownAction", @"photo"), @"double-down"],
-        @[SC_PREF(@"VolumeUpLongAction", @"switch"), @"long-up"],
-        @[SC_PREF(@"VolumeDownLongAction", @"off"), @"long-down"],
-    ] : @[];
-    for (NSArray<NSString *> *slot in slots) {
-        NSString *action = slot[0];
-        NSString *triggerName = slot[1];
-        if (![action isKindOfClass:[NSString class]]) continue;
-        if ([action isEqualToString:@"video"]) triggers[@"videoTrigger"] = triggerName;
-        else if ([action isEqualToString:@"photo"]) triggers[@"photoTrigger"] = triggerName;
-        else if ([action isEqualToString:@"switch"]) triggers[@"cameraSwitchTrigger"] = triggerName;
+    if (useVolumeButtons) {
+        id photoNew = prefs[@"PhotoTrigger"];
+        id videoNew = prefs[@"VideoTrigger"];
+        id switchNew = prefs[@"CameraSwitchTrigger"];
+        if (SC_TRIGGER_OK(photoNew) || SC_TRIGGER_OK(videoNew) || SC_TRIGGER_OK(switchNew)) {
+            triggers[@"photoTrigger"] = SC_TRIGGER_OK(photoNew) ? photoNew : @"none";
+            triggers[@"videoTrigger"] = SC_TRIGGER_OK(videoNew) ? videoNew : @"none";
+            triggers[@"cameraSwitchTrigger"] = SC_TRIGGER_OK(switchNew) ? switchNew : @"none";
+        } else {
+            // 老键回退：加/减 短按与长按各挂一个动作，同一手势只能挂一个
+            NSArray<NSArray<NSString *> *> *slots = @[
+                @[SC_PREF(@"VolumeUpAction", @"photo"), @"double-up"],
+                @[SC_PREF(@"VolumeDownAction", @"video"), @"double-down"],
+                @[SC_PREF(@"VolumeUpLongAction", @"switch"), @"long-up"],
+                @[SC_PREF(@"VolumeDownLongAction", @"off"), @"long-down"],
+            ];
+            for (NSArray<NSString *> *slot in slots) {
+                NSString *action = slot[0];
+                NSString *triggerName = slot[1];
+                if (![action isKindOfClass:[NSString class]]) continue;
+                if ([action isEqualToString:@"video"]) triggers[@"videoTrigger"] = triggerName;
+                else if ([action isEqualToString:@"photo"]) triggers[@"photoTrigger"] = triggerName;
+                else if ([action isEqualToString:@"switch"]) triggers[@"cameraSwitchTrigger"] = triggerName;
+            }
+        }
     }
+    #undef SC_TRIGGER_OK
     [out addEntriesFromDictionary:triggers];
 
     #undef SC_PREF

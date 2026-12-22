@@ -32,6 +32,35 @@
 
 #pragma mark - 震动
 
+- (void)showSystemURLs:(PSSpecifier *)specifier {
+    NSArray<NSArray<NSString *> *> *entries = @[
+        @[@"总开关", @"prefs:root=camera_toggle"],
+        @[@"拍照", @"prefs:root=camera_photo"],
+        @[@"录像", @"prefs:root=camera_video"],
+        @[@"切摄像头", @"prefs:root=camera_switch"],
+    ];
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"系统 URL 链接"
+                                            message:@"点一下复制，可放进快捷指令 / 手势 / 其他 App 的 URL 触发里"
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    if (alert.popoverPresentationController != nil) {
+        alert.popoverPresentationController.sourceView = self.view;
+        alert.popoverPresentationController.sourceRect =
+            CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1.0, 1.0);
+        alert.popoverPresentationController.permittedArrowDirections = 0;
+    }
+    for (NSArray<NSString *> *entry in entries) {
+        NSString *url = entry[1];
+        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@　%@", entry[0], url]
+                                                 style:UIAlertActionStyleDefault
+                                               handler:^(UIAlertAction *action) {
+            [UIPasteboard generalPasteboard].string = url;
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)testHaptic:(PSSpecifier *)specifier {
     NSInteger strength = [SCReadPreferences()[@"HapticStrength"] integerValue];
     UIImpactFeedbackStyle style = UIImpactFeedbackStyleMedium;

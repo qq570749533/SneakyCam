@@ -243,6 +243,110 @@ static void SCDarwinNotification(CFNotificationCenterRef center,
     }
 }
 
+#pragma mark - 老设置迁移（触发器 → 动作）
+
+// 老版本是「音量加/减 短按·长按 各挂一个动作」，新版本是「每个动作挑一个手势」，
+// 装新版本时按老值折算一次，避免界面上显示的默认值和实际行为不一致。
+static void SCMigrateTriggerPreferences(void) {
+    NSDictionary *prefs = SCReadPreferences() ?: @{};
+    if (prefs[@"PhotoTrigger"] || prefs[@"VideoTrigger"] || prefs[@"CameraSwitchTrigger"]) {
+        return;
+    }
+    NSArray<NSArray<NSString *> *> *slots = @[
+        @[prefs[@"VolumeUpAction"] ?: @"photo", @"double-up"],
+        @[prefs[@"VolumeDownAction"] ?: @"video", @"double-down"],
+        @[prefs[@"VolumeUpLongAction"] ?: @"switch", @"long-up"],
+        @[prefs[@"VolumeDownLongAction"] ?: @"off", @"long-down"],
+    ];
+    NSMutableDictionary *triggers = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                                     @"none", @"PhotoTrigger",
+                                     @"none", @"VideoTrigger",
+                                     @"none", @"CameraSwitchTrigger", nil];
+    for (NSArray<NSString *> *slot in slots) {
+        NSString *action = slot[0];
+        NSString *trigger = slot[1];
+        if ([action isEqualToString:@"photo"]) triggers[@"PhotoTrigger"] = trigger;
+        else if ([action isEqualToString:@"video"]) triggers[@"VideoTrigger"] = trigger;
+        else if ([action isEqualToString:@"switch"]) triggers[@"CameraSwitchTrigger"] = trigger;
+    }
+    for (NSString *key in triggers) {
+        SCWritePreference(key, triggers[key]);
+    }
+}
+
+#pragma mark - 系统 URL（prefs:root=camera_*）
+
+static void (*SCOriginalApplicationOpenURL)(id, SEL, id);
+
+static BOOL SCURLHandlesToggle(NSString *lower) {
+    return [lower rangeOfString:@"root=camera_toggle"].location != NSNotFound;
+}
+
+static void SCApplicationOpenURL(id self, SEL _cmd, id urlObject) {
+    NSURL *url = nil;
+    if ([urlObject isKindOfClass:[NSURL class]]) {
+        url = urlObject;
+    } else if ([urlObject isKindOfClass:[NSString class]]) {
+        url = [NSURL URLWithString:urlObject];
+    }
+    if (url) {
+        NSString *scheme = url.scheme.lowercaseString;
+        if ([scheme isEqualToString:@"prefs"] || [scheme isEqualToString:@"app-prefs"]) {
+            NSString *lower = url.absoluteString.lowercaseString;
+            if (SCURLHandlesToggle(lower)) {
+                BOOL enabled = [[SCEngineConfig sc_engine_shared] sc_engine_isEnabled];
+                SCWritePreference(@"Enabled", @(!enabled));
+                CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                     CFSTR("com.spark.SneakyCam.enabledchanged"),
+                                                     NULL, NULL, true);
+                CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                     CFSTR("com.spark.SneakyCam.preferences-changed"),
+                                                     NULL, NULL, true);
+                if (enabled) {
+                    [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_abortAll];
+                }
+                return;
+            }
+            BOOL isPhoto = [lower rangeOfString:@"root=camera_photo"].location != NSNotFound;
+            BOOL isVideo = [lower rangeOfString:@"root=camera_video"].location != NSNotFound;
+            BOOL isSwitch = [lower rangeOfString:@"root=camera_switch"].location != NSNotFound;
+            if (isPhoto || isVideo || isSwitch) {
+                if (!SCEngineActionsAllowed()) {
+                    return;
+                }
+                if (isPhoto) {
+                    SCFirePhoto();
+                } else if (isVideo) {
+                    SCFireVideo();
+                } else {
+                    SCFireSwitchCamera();
+                }
+                return;
+            }
+        }
+    }
+    if (SCOriginalApplicationOpenURL) {
+        SCOriginalApplicationOpenURL(self, _cmd, urlObject);
+    }
+}
+
+static void SCInstallURLHook(void) {
+    if (SCOriginalApplicationOpenURL) {
+        return;
+    }
+    Class springBoardClass = NSClassFromString(@"SpringBoard");
+    if (!springBoardClass) {
+        return;
+    }
+    SEL selector = @selector(applicationOpenURL:);
+    Method method = class_getInstanceMethod(springBoardClass, selector);
+    if (!method) {
+        return;
+    }
+    SCOriginalApplicationOpenURL = (void (*)(id, SEL, id))method_getImplementation(method);
+    method_setImplementation(method, (IMP)SCApplicationOpenURL);
+}
+
 #pragma mark - 音量键 hook
 
 static NSMutableDictionary<NSString *, NSValue *> *SCVolumeOriginals(void) {
@@ -571,7 +675,9 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         }
 
         @try {
+            SCMigrateTriggerPreferences();
             SCInstallVolumeHooks();
+            SCInstallURLHook();
         } @catch (NSException *exception) {
         }
 
