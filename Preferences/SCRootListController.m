@@ -116,6 +116,11 @@
         } else {
             [text appendString:@"\n\n[采集进程注入] 无记录（SneakySupport 没进 cameracaptured/mediaserverd）"];
         }
+        BOOL daemonInjected = [supportLog containsString:@"cameracaptured"];
+        if (!daemonInjected) {
+            [text appendString:@"\n\n⚠️ 采集服务未注入：相机采集会被系统按「后台使用相机」直接打断。"
+                               @"开机后一直在跑的守护进程不会随 respring 加载，需要完整重启一次设备才会生效。"];
+        }
     } else {
         [text appendString:@"\n\n[SpringBoard] 未找到运行态诊断文件（主插件可能没加载）"];
     }

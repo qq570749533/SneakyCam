@@ -7,11 +7,10 @@
 - (NSString *)applicationID;
 @end
 
+// 后台采集放行：这里跑在 cameracaptured/mediaserverd 里，客户端是谁都要放行
 %hook FigCaptureClientSessionMonitorClient
 - (BOOL)hasBackgroundCameraAccess {
-    NSString *app = [((id)self) respondsToSelector:@selector(applicationID)] ? [((id)self) applicationID] : nil;
-    if ([app isEqualToString:@"com.apple.springboard"]) return YES;
-    return %orig;
+    return YES;
 }
 %end
 
