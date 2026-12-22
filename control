@@ -1,6 +1,13 @@
 Package: com.huayuarc.sneakycam
 Name: SneakyCam 隐私相机
-Description: iOS 16 native SneakyCam build for Dopamine rootless and RootHide. SneakyCam 是一款支持息屏状态使用拍照或录像的插件。即使在关闭屏幕的情况下，也能随时随地谨慎地拍照或录制视频。视频或者照片默认保存路径：/var/mobile/Media/Camera
+Description: 隐私相机（ysxj 引擎移植版）
+ * 息屏/锁屏静默拍照、录像，音量键短按与长按可分别指派动作
+ * 录像中可切前后摄，分段录制自动合并；默认保存到系统相册
+ * 三通道震动反馈（CoreHaptics + UIImpactFeedback + 系统音），强弱可调、可测试
+ * 拍照静音、视频防抖（电影模式优先降级）、录制指示点、锁屏后继续录像
+ * 多摄机型自动选最佳设备；相机/麦克风权限自动申请
+ * 控制中心单磁贴：点按开关，长按展开拍照/录像
+ * 设置页可直接打开 /var/mobile/Media/Camera
 Maintainer: Huayuarc
 Author: Huayuarc,Spark
 Section: Tweaks
@@ -8,5 +15,5 @@ Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
 Replaces: com.poq.sneakycam
 Conflicts: com.poq.sneakycam
 Architecture: iphoneos-arm64e
-Version: 2.2.5-2
+Version: 2.2.6
 icon: https://huayuarc.github.io/icon/SneakyCam.png

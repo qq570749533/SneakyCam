@@ -1,0 +1,408 @@
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <dispatch/dispatch.h>
+#import <objc/runtime.h>
+#import <unistd.h>
+#import <sys/stat.h>
+
+#import "SCConfig.h"
+#import "SCController.h"
+#import "SCGestureHandler.h"
+#import "SCIndicatorHook.h"
+#import "SCRecorder.h"
+
+#pragma mark - 进程识别
+
+static NSString *SCEngineProcessName(void) {
+    const char *progname = getprogname();
+    if (!progname || progname[0] == '\0') {
+        NSString *processName = [NSProcessInfo processInfo].processName;
+        return processName.length > 0 ? processName : @"unknown";
+    }
+    return [NSString stringWithUTF8String:progname];
+}
+
+static BOOL SCIsDaemonProcess(NSString *processName) {
+    return [processName isEqualToString:@"mediaserverd"] ||
+           [processName isEqualToString:@"cameracaptured"];
+}
+
+static BOOL SCIsSpringBoardProcess(void) {
+    NSString *processName = SCEngineProcessName();
+    if ([processName isEqualToString:@"SpringBoard"] ||
+        [processName isEqualToString:@"com.apple.springboard"]) {
+        return YES;
+    }
+    if (SCIsDaemonProcess(processName)) {
+        return NO;
+    }
+    return NSClassFromString(@"SpringBoard") != nil;
+}
+
+#pragma mark - 动作分发
+
+static void SCFirePhoto(void) {
+    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+        return;
+    }
+    [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_capturePhoto];
+}
+
+static void SCFireVideo(void) {
+    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+        return;
+    }
+    [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_toggleVideo];
+}
+
+static void SCFireSwitchCamera(void) {
+    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+        return;
+    }
+    [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_switchCamera];
+}
+
+static void SCDarwinNotification(CFNotificationCenterRef center,
+                                 void *observer,
+                                 CFStringRef name,
+                                 const void *object,
+                                 CFDictionaryRef userInfo) {
+    NSString *note = (__bridge NSString *)name;
+    if ([note hasSuffix:@"takephoto"]) {
+        SCFirePhoto();
+    } else if ([note hasSuffix:@"startstopvideo"]) {
+        SCFireVideo();
+    } else if ([note hasSuffix:@"switchcamera"]) {
+        SCFireSwitchCamera();
+    } else if ([note hasSuffix:@"enabledchanged"]) {
+        // 关掉总开关就把正在进行的录制与会话收掉，避免后台偷跑
+        if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+            [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_abortAll];
+        }
+    }
+}
+
+#pragma mark - 音量键 hook
+
+static NSMutableDictionary<NSString *, NSValue *> *SCVolumeOriginals(void) {
+    static NSMutableDictionary<NSString *, NSValue *> *originals;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        originals = [NSMutableDictionary dictionary];
+    });
+    return originals;
+}
+
+static void SCVolumeButtonPressed(id self, SEL _cmd, id argument) {
+    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
+    void (*original)(id, SEL, id) = NULL;
+    @synchronized (originals) {
+        Class cls = object_getClass(self);
+        while (cls) {
+            NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(_cmd)];
+            NSValue *value = originals[key];
+            if (value) {
+                original = (void (*)(id, SEL, id))[value pointerValue];
+                break;
+            }
+            cls = class_getSuperclass(cls);
+        }
+    }
+    @try {
+        if (original) {
+            original(self, _cmd, argument);
+        }
+    } @catch (NSException *exception) {
+    }
+
+    @try {
+        NSString *selectorName = NSStringFromSelector(_cmd);
+        BOOL isUp = [selectorName containsString:@"Increase"] ||
+                    [selectorName containsString:@"volumeUp"] ||
+                    [selectorName containsString:@"UpButton"];
+        SCEngineGestureHandler *handler = [SCEngineGestureHandler sc_engine_sharedHandler];
+        if (isUp) {
+            [handler sc_engine_pressVolumeUpWithActions:self];
+        } else {
+            [handler sc_engine_pressVolumeDownWithActions:self];
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
+static void SCVolumeButtonReleased(id self, SEL _cmd, id argument) {
+    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
+    void (*original)(id, SEL, id) = NULL;
+    @synchronized (originals) {
+        Class cls = object_getClass(self);
+        while (cls) {
+            NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(_cmd)];
+            NSValue *value = originals[key];
+            if (value) {
+                original = (void (*)(id, SEL, id))[value pointerValue];
+                break;
+            }
+            cls = class_getSuperclass(cls);
+        }
+    }
+    @try {
+        if (original) {
+            original(self, _cmd, argument);
+        }
+    } @catch (NSException *exception) {
+    }
+
+    @try {
+        NSString *selectorName = NSStringFromSelector(_cmd);
+        BOOL isUp = [selectorName containsString:@"Increase"] ||
+                    [selectorName containsString:@"volumeUp"] ||
+                    [selectorName containsString:@"UpButton"];
+        SCEngineGestureHandler *handler = [SCEngineGestureHandler sc_engine_sharedHandler];
+        if (isUp) {
+            [handler sc_engine_releaseVolumeUp];
+        } else {
+            [handler sc_engine_releaseVolumeDown];
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
+static void SCVolumeButtonUpFunnel(id self, SEL _cmd, BOOL increase) {
+    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
+    void (*original)(id, SEL, BOOL) = NULL;
+    @synchronized (originals) {
+        NSString *key = [NSString stringWithFormat:@"%@|%@",
+                         NSStringFromClass(object_getClass(self)), NSStringFromSelector(_cmd)];
+        NSValue *value = originals[key];
+        if (value) {
+            original = (void (*)(id, SEL, BOOL))[value pointerValue];
+        }
+    }
+    @try {
+        if (original) {
+            original(self, _cmd, increase);
+        }
+    } @catch (NSException *exception) {
+    }
+    @try {
+        SCEngineGestureHandler *handler = [SCEngineGestureHandler sc_engine_sharedHandler];
+        if (increase) {
+            [handler sc_engine_releaseVolumeUp];
+        } else {
+            [handler sc_engine_releaseVolumeDown];
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
+static BOOL SCHookVolumeReleaseSelector(Class cls, SEL selector) {
+    @try {
+        Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+        if (!method) {
+            return NO;
+        }
+        NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
+        NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(selector)];
+        @synchronized (originals) {
+            if (!originals[key]) {
+                IMP previous = method_setImplementation(method, (IMP)SCVolumeButtonReleased);
+                originals[key] = [NSValue valueWithPointer:(void *)previous];
+            }
+        }
+        return YES;
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
+static void SCHookVolumeSelector(Class cls, SEL selector) {
+    if (!cls || !selector) {
+        return;
+    }
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) {
+        return;
+    }
+    NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(selector)];
+    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
+    @synchronized (originals) {
+        if (!originals[key]) {
+            originals[key] = [NSValue valueWithPointer:(void *)method_getImplementation(method)];
+            method_setImplementation(method, (IMP)SCVolumeButtonPressed);
+        }
+    }
+}
+
+static BOOL SCVolumeHooksInstalled;
+
+static void SCInstallVolumeHooks(void) {
+    if (SCVolumeHooksInstalled) {
+        return;
+    }
+    if (!SCIsSpringBoardProcess()) {
+        return;
+    }
+    if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+        return;
+    }
+
+    Class actionsClass = NSClassFromString(@"SBVolumeHardwareButtonActions");
+    if (actionsClass) {
+        SCHookVolumeSelector(actionsClass, @selector(volumeIncreasePressDownWithModifiers:));
+        SCHookVolumeSelector(actionsClass, @selector(volumeDecreasePressDownWithModifiers:));
+        @try {
+            BOOL funnelRelease = NO;
+            SEL funnel = @selector(_handleVolumeButtonUpForIncrease:);
+            Method funnelMethod = class_getInstanceMethod(actionsClass, funnel);
+            if (funnelMethod) {
+                NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
+                NSString *key = [NSString stringWithFormat:@"%@|%@",
+                                 NSStringFromClass(actionsClass), NSStringFromSelector(funnel)];
+                @synchronized (originals) {
+                    if (!originals[key]) {
+                        IMP previous = method_setImplementation(funnelMethod, (IMP)SCVolumeButtonUpFunnel);
+                        originals[key] = [NSValue valueWithPointer:(void *)previous];
+                    }
+                }
+                funnelRelease = YES;
+            }
+            BOOL upRelease = funnelRelease;
+            BOOL downRelease = funnelRelease;
+            if (!funnelRelease) {
+                upRelease = SCHookVolumeReleaseSelector(actionsClass, @selector(volumeIncreasePressUpWithModifiers:));
+                downRelease = SCHookVolumeReleaseSelector(actionsClass, @selector(volumeDecreasePressUpWithModifiers:));
+            }
+            [SCEngineGestureHandler sc_engine_sharedHandler].pressUpTrackingAvailable = upRelease && downRelease;
+        } @catch (NSException *exception) {
+        }
+    }
+
+    for (NSString *className in @[@"SBVolumeControl", @"VolumeControl"]) {
+        Class cls = NSClassFromString(className);
+        if (!cls) {
+            continue;
+        }
+        for (NSString *selectorName in @[@"increaseVolumePressed", @"decreaseVolumePressed"]) {
+            SEL selector = NSSelectorFromString(selectorName);
+            if (class_getInstanceMethod(cls, selector)) {
+                SCHookVolumeSelector(cls, selector);
+            }
+        }
+    }
+
+    Class springBoardClass = NSClassFromString(@"SpringBoard");
+    if (springBoardClass) {
+        NSDictionary<NSString *, NSNumber *> *selectors = @{
+            @"handleVolumeDown:": @1,
+            @"handleVolumeUp:": @0,
+            @"volumeDownButtonDown:": @1,
+            @"volumeDownButtonPressed:": @1,
+            @"volumeUpButtonDown:": @0,
+            @"volumeUpButtonPressed:": @0,
+        };
+        [selectors enumerateKeysAndObjectsUsingBlock:
+         ^(NSString *selectorName, NSNumber *value, BOOL *stop) {
+            SEL selector = NSSelectorFromString(selectorName);
+            if (class_getInstanceMethod(springBoardClass, selector)) {
+                SCHookVolumeSelector(springBoardClass, selector);
+            }
+        }];
+    }
+
+    SCVolumeHooksInstalled = YES;
+}
+
+#pragma mark - 偏好变更
+
+static void SCPreferencesChanged(CFNotificationCenterRef center,
+                                 void *observer,
+                                 CFStringRef name,
+                                 const void *object,
+                                 CFDictionaryRef userInfo) {
+    if (!SCIsSpringBoardProcess() || SCVolumeHooksInstalled) {
+        return;
+    }
+    @try {
+        SCInstallVolumeHooks();
+    } @catch (NSException *exception) {
+    }
+}
+
+#pragma mark - 安装
+
+extern "C" __attribute__((visibility("hidden"))) void SCInstallOnce(void) {
+    @autoreleasepool {
+        BOOL isSpringBoard = SCIsSpringBoardProcess();
+
+        @try {
+            (void)[SCEngineConfig sc_engine_shared];
+            for (NSString *note in @[@"com.spark.SneakyCam.preferences-changed",
+                                     @"com.spark.SneakyCam",
+                                     @"com.spark.SneakyCam.enabledchanged"]) {
+                CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                NULL,
+                                                SCPreferencesChanged,
+                                                (__bridge CFStringRef)note,
+                                                NULL,
+                                                CFNotificationSuspensionBehaviorDeliverImmediately);
+            }
+        } @catch (NSException *exception) {
+        }
+
+        // 动作通知：CC 与设置页都只发这几条，进程内自己就能收
+        @try {
+            CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
+            NSArray<NSString *> *actions = @[@"com.spark.SneakyCam.takephoto",
+                                             @"com.spark.SneakyCam.startstopvideo",
+                                             @"com.spark.SneakyCam.switchcamera",
+                                             @"com.spark.SneakyCam.enabledchanged"];
+            for (NSString *note in actions) {
+                CFNotificationCenterAddObserver(darwin,
+                                                NULL,
+                                                SCDarwinNotification,
+                                                (__bridge CFStringRef)note,
+                                                NULL,
+                                                CFNotificationSuspensionBehaviorDeliverImmediately);
+            }
+        } @catch (NSException *exception) {
+        }
+
+        if (!isSpringBoard) {
+            return;
+        }
+
+        @try {
+            NSString *statePath = @"/var/mobile/Library/YinCamera.state.plist";
+            if (![[NSFileManager defaultManager] fileExistsAtPath:statePath]) {
+                NSDictionary *state = @{@"video": @NO, @"videoOwner": @0};
+                [state writeToFile:statePath atomically:YES];
+                chmod(statePath.fileSystemRepresentation, 0666);
+            }
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            SCInstallVolumeHooks();
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            [[SCEngineIndicatorHook sc_engine_shared] sc_engine_install];
+        } @catch (NSException *exception) {
+        }
+    }
+}
+
+#pragma mark - 构造
+
+__attribute__((constructor))
+static void SCInstallConstructor(void) {
+    @autoreleasepool {
+        int64_t delay = SCIsSpringBoardProcess() ? 8000000000LL : 1000000000LL;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                       ^{
+                           [SCEngineController sc_engine_install];
+                       });
+    }
+}

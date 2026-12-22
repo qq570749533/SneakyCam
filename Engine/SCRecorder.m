@@ -1,0 +1,1644 @@
+#import "SCRecorder.h"
+#import "SCConfig.h"
+#import "SCCompat.h"
+
+#import <AVFoundation/AVFoundation.h>
+#import <CoreHaptics/CoreHaptics.h>
+#import <CoreMedia/CoreMedia.h>
+#import <Photos/Photos.h>
+#import <UIKit/UIKit.h>
+
+#import <objc/message.h>
+#import <errno.h>
+#import <math.h>
+#import <signal.h>
+#import <sys/stat.h>
+#import <unistd.h>
+
+static NSString *const SCEngineStateFilePath = @"/var/mobile/Library/YinCamera.state.plist";
+
+static void SCEngineFixOwnership(NSString *path) {
+    if (path.length > 0) {
+        @try {
+            chown(path.fileSystemRepresentation, 501, 501);
+        } @catch (NSException *exception) {
+        }
+    }
+}
+
+static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
+    UIDeviceOrientation deviceOrientation = [UIDevice currentDevice].orientation;
+    if (deviceOrientation >= UIDeviceOrientationPortrait &&
+        deviceOrientation <= UIDeviceOrientationLandscapeRight) {
+        return (AVCaptureVideoOrientation)deviceOrientation;
+    }
+
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] &&
+            scene.activationState == UISceneActivationStateForegroundActive &&
+            ((UIWindowScene *)scene).interfaceOrientation != UIInterfaceOrientationUnknown) {
+            switch (((UIWindowScene *)scene).interfaceOrientation) {
+                case UIInterfaceOrientationPortraitUpsideDown:
+                    return AVCaptureVideoOrientationPortraitUpsideDown;
+                case UIInterfaceOrientationLandscapeRight:
+                    return AVCaptureVideoOrientationLandscapeLeft;
+                case UIInterfaceOrientationLandscapeLeft:
+                    return AVCaptureVideoOrientationLandscapeRight;
+                default:
+                    return AVCaptureVideoOrientationPortrait;
+            }
+        }
+    }
+    return AVCaptureVideoOrientationPortrait;
+}
+
+@interface SCEngineRecorder () <AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate>
+
+@property (nonatomic, strong) dispatch_queue_t sessionQueue;
+@property (nonatomic, strong) AVCaptureSession *session;
+@property (nonatomic, strong) AVCaptureDeviceInput *videoInput;
+@property (nonatomic, strong) AVCaptureDeviceInput *audioInput;
+@property (nonatomic, strong) AVCaptureMovieFileOutput *movieOutput;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *feedbackGeneratorLight;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *feedbackGeneratorMedium;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *feedbackGeneratorHeavy;
+@property (nonatomic, strong) CHHapticEngine *hapticEngine;
+@property (nonatomic, assign) BOOL hapticEngineReady;
+@property (nonatomic, assign) BOOL tearingDown;
+@property (nonatomic, strong) NSURL *currentVideoURL;
+@property (nonatomic, strong) NSMutableArray *videoSegments;
+@property (nonatomic, strong) NSURL *currentSegmentURL;
+@property (nonatomic, assign) BOOL videoFinalizing;
+@property (nonatomic, strong) NSString *forcedPreset;
+@property (nonatomic, assign) NSInteger sessionCameraPosition;
+@property (nonatomic, assign) BOOL pendingCameraSwitch;
+@property (nonatomic, strong) AVCaptureSession *photoSession;
+@property (nonatomic, strong) AVCapturePhotoOutput *photoOutput;
+@property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
+@property (nonatomic, strong) NSURL *currentPhotoURL;
+
+- (void)sc_engine_applyVideoOrientationToOutput;
+- (void)sc_engine_sessionInterruptionEnded:(NSNotification *)notification;
+- (void)sc_engine_diagSessionNotification:(NSNotification *)notification;
+- (SCEngineConfig *)sc_engine_config;
+- (BOOL)sc_engine_cfgBool:(NSString *)key def:(BOOL)defaultValue;
+- (NSInteger)sc_engine_cfgInt:(NSString *)key def:(NSInteger)defaultValue;
+- (double)sc_engine_cfgDouble:(NSString *)key def:(double)defaultValue;
+- (NSString *)sc_engine_cfgString:(NSString *)key def:(NSString *)defaultValue;
+- (BOOL)sc_engine_ensureVideoPermission;
+- (BOOL)sc_engine_ensureAudioPermission;
+- (AVCaptureDevice *)sc_engine_videoDeviceForPosition:(AVCaptureDevicePosition)position ultraWide:(BOOL)ultraWide;
+- (AVCaptureSessionPreset)sc_engine_presetFromQuality;
+- (NSInteger)sc_engine_configuredFPS;
+- (CGSize)sc_engine_targetVideoSize;
+- (BOOL)sc_engine_format:(AVCaptureDeviceFormat *)format supportsFPS:(NSInteger)fps;
+- (AVCaptureDeviceFormat *)sc_engine_bestFormatForDevice:(AVCaptureDevice *)device;
+- (NSInteger)sc_engine_bestFPSForFormat:(AVCaptureDeviceFormat *)format preferred:(NSInteger)preferred;
+- (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device;
+- (BOOL)sc_engine_tryStartRunning:(NSString *)eventName;
+- (void)sc_engine_applyTorchToDevice:(AVCaptureDevice *)device;
+- (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device;
+- (BOOL)sc_engine_activateAudioSessionForRecording:(BOOL)playAndRecord;
+- (void)sc_engine_deactivateAudioSessionIfIdle;
+- (BOOL)sc_engine_setupSessionWithMovieOutput:(BOOL)withMovieOutput recordAudio:(BOOL)recordAudio;
+- (void)sc_engine_teardownSession;
+- (NSString *)sc_engine_fileBaseNameForType:(NSString *)type;
+- (NSURL *)sc_engine_outputURLForType:(NSString *)type ext:(NSString *)ext;
+- (void)sc_engine_saveVideoToLibrary:(NSURL *)url completion:(void (^)(BOOL success))completion;
+- (void)sc_engine_performSaveVideo:(NSURL *)url completion:(void (^)(BOOL success))completion;
+- (void)sc_engine_saveToPhotosAndCleanup:(NSURL *)url cleanupURLs:(NSArray *)cleanupURLs;
+- (void)sc_engine_savePhotoToLibrary:(NSURL *)url completion:(void (^)(BOOL success))completion;
+- (void)sc_engine_performSavePhoto:(NSURL *)url completion:(void (^)(BOOL success))completion;
+- (void)sc_engine_ensureHapticsAllowed;
+- (BOOL)sc_engine_playCoreHapticWithIntensity:(double)intensity sharpness:(double)sharpness duration:(double)duration;
+- (void)sc_engine_fireHapticForEvent:(NSString *)eventName;
+- (void)sc_engine_broadcastState;
+- (void)sc_engine_continueRecordingAfterCameraSwitch;
+- (void)sc_engine_cleanupPhotoSession;
+- (void)sc_engine_innerCapturePhoto;
+- (void)sc_engine_innerStartVideo;
+- (void)sc_engine_innerStopVideo;
+- (BOOL)sc_engine_ownsSession:(AVCaptureSession *)session;
+- (void)sc_engine_finalizeVideoSegments;
+- (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output;
+
+@end
+
+@implementation SCEngineRecorder
+
++ (instancetype)sc_engine_sharedRecorder {
+    static SCEngineRecorder *sharedRecorder;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sharedRecorder = [[self alloc] init];
+    });
+    return sharedRecorder;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _sessionQueue = dispatch_queue_create("com.spark.SneakyCam.session", DISPATCH_QUEUE_SERIAL);
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(sc_engine_sessionInterruptionEnded:)
+                                                     name:AVCaptureSessionInterruptionEndedNotification
+                                                   object:nil];
+        
+        for (NSNotificationName diagName in @[AVCaptureSessionWasInterruptedNotification,
+                                              AVCaptureSessionInterruptionEndedNotification,
+                                              AVCaptureSessionRuntimeErrorNotification,
+                                              AVCaptureSessionDidStartRunningNotification,
+                                              AVCaptureSessionDidStopRunningNotification]) {
+            [[NSNotificationCenter defaultCenter] addObserver:self
+                                                     selector:@selector(sc_engine_diagSessionNotification:)
+                                                         name:diagName
+                                                       object:nil];
+        }
+        
+        dispatch_async(_sessionQueue, ^{
+            @try {
+                NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:SCEngineStateFilePath];
+                if ([state[@"video"] boolValue]) {
+                    int owner = [state[@"videoOwner"] intValue];
+                    if (owner < 1 || (kill(owner, 0) != 0 && errno == ESRCH)) {
+                        NSMutableDictionary *mutableState = [state mutableCopy];
+                        if (!mutableState) {
+                            mutableState = [NSMutableDictionary dictionary];
+                        }
+                        mutableState[@"video"] = @NO;
+                        mutableState[@"videoOwner"] = @0;
+                        [mutableState writeToFile:SCEngineStateFilePath atomically:YES];
+                        @try {
+                            chmod(SCEngineStateFilePath.fileSystemRepresentation, 0666);
+                        } @catch (NSException *exception) {
+                        }
+                    }
+                }
+            } @catch (NSException *exception) {
+            }
+        });
+    }
+    return self;
+}
+
+#pragma mark - 方向与中断恢复
+
+- (void)sc_engine_applyVideoOrientationToOutput {
+    for (AVCaptureConnection *connection in self.movieOutput.connections) {
+        if (connection.isVideoOrientationSupported) {
+            connection.videoOrientation = SCEngineCurrentVideoOrientation();
+        }
+    }
+}
+
+- (void)sc_engine_diagSessionNotification:(NSNotification *)notification {
+}
+
+- (void)sc_engine_sessionInterruptionEnded:(NSNotification *)notification {
+    if (![self sc_engine_ownsSession:notification.object]) {
+        return;
+    }
+    dispatch_async(self.sessionQueue, ^{
+        if (self.sc_engine_isVideoRecording && self.session && self.movieOutput &&
+            !self.movieOutput.isRecording) {
+            if (!self.session.isRunning) {
+                [self.session startRunning];
+            }
+            if (self.session.isRunning) {
+                NSURL *segmentURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
+                self.currentSegmentURL = segmentURL;
+                [self sc_engine_applyVideoOrientationToOutput];
+                [self.movieOutput startRecordingToOutputFileURL:segmentURL recordingDelegate:self];
+                [self sc_engine_broadcastState];
+            }
+        }
+    });
+}
+
+#pragma mark - 配置读取
+
+- (SCEngineConfig *)sc_engine_config {
+    return [SCEngineConfig sc_engine_shared];
+}
+
+- (BOOL)sc_engine_cfgBool:(NSString *)key def:(BOOL)defaultValue {
+    return [[self sc_engine_config] sc_engine_boolForKey:key defaultValue:defaultValue];
+}
+
+- (NSInteger)sc_engine_cfgInt:(NSString *)key def:(NSInteger)defaultValue {
+    return [[self sc_engine_config] sc_engine_integerForKey:key defaultValue:defaultValue];
+}
+
+- (double)sc_engine_cfgDouble:(NSString *)key def:(double)defaultValue {
+    return [[self sc_engine_config] sc_engine_doubleForKey:key defaultValue:defaultValue];
+}
+
+- (NSString *)sc_engine_cfgString:(NSString *)key def:(NSString *)defaultValue {
+    return [[self sc_engine_config] sc_engine_stringForKey:key defaultValue:defaultValue];
+}
+
+#pragma mark - 权限
+
+- (BOOL)sc_engine_ensureVideoPermission {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (status == AVAuthorizationStatusAuthorized) {
+        return YES;
+    }
+    if (status == AVAuthorizationStatusRestricted || status == AVAuthorizationStatusDenied) {
+        return NO;
+    }
+    __block BOOL granted = NO;
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo
+                             completionHandler:^(BOOL grantedAccess) {
+                                 granted = grantedAccess;
+                                 dispatch_semaphore_signal(semaphore);
+                             }];
+    dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    return granted;
+}
+
+- (BOOL)sc_engine_ensureAudioPermission {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (status == AVAuthorizationStatusAuthorized) {
+        return YES;
+    }
+    if (status == AVAuthorizationStatusRestricted || status == AVAuthorizationStatusDenied) {
+        return NO;
+    }
+    __block BOOL granted = NO;
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                             completionHandler:^(BOOL grantedAccess) {
+                                 granted = grantedAccess;
+                                 dispatch_semaphore_signal(semaphore);
+                             }];
+    dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    return granted;
+}
+
+#pragma mark - 设备与格式选择
+
+- (AVCaptureDevice *)sc_engine_videoDeviceForPosition:(AVCaptureDevicePosition)position ultraWide:(BOOL)ultraWide {
+    NSMutableArray *deviceTypes = [NSMutableArray array];
+    if (position == AVCaptureDevicePositionBack) {
+        if (ultraWide) {
+            [deviceTypes addObject:AVCaptureDeviceTypeBuiltInUltraWideCamera];
+        }
+        [deviceTypes addObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
+        [deviceTypes addObject:AVCaptureDeviceTypeBuiltInTelephotoCamera];
+    } else {
+        [deviceTypes addObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
+    }
+
+    AVCaptureDeviceDiscoverySession *discoverySession =
+        [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:deviceTypes
+                                                               mediaType:AVMediaTypeVideo
+                                                                position:position];
+    
+    for (AVCaptureDeviceType deviceType in deviceTypes) {
+        for (AVCaptureDevice *device in discoverySession.devices) {
+            if ([device.deviceType isEqualToString:deviceType]) {
+                return device;
+            }
+        }
+    }
+    return discoverySession.devices.firstObject;
+}
+
+- (AVCaptureSessionPreset)sc_engine_presetFromQuality {
+    if (self.forcedPreset) {
+        return self.forcedPreset;
+    }
+    NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
+    if (quality == 3) {
+        return AVCaptureSessionPreset3840x2160;
+    } else if (quality == 2) {
+        return AVCaptureSessionPreset640x480;
+    } else if (quality == 1) {
+        return AVCaptureSessionPreset1280x720;
+    }
+    return AVCaptureSessionPreset1920x1080;
+}
+
+- (NSInteger)sc_engine_configuredFPS {
+    NSInteger fps = [self sc_engine_cfgInt:@"videoFPS" def:30];
+    switch (fps) {
+        case 24:
+        case 25:
+        case 30:
+        case 60:
+        case 120:
+            return fps;
+        default:
+            return 30;
+    }
+}
+
+- (CGSize)sc_engine_targetVideoSize {
+    NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
+    if (quality == 1) {
+        return CGSizeMake(1280, 720);
+    } else if (quality == 3) {
+        return CGSizeMake(3840, 2160);
+    } else if (quality == 2) {
+        return CGSizeMake(640, 480);
+    }
+    return CGSizeMake(1920, 1080);
+}
+
+- (BOOL)sc_engine_format:(AVCaptureDeviceFormat *)format supportsFPS:(NSInteger)fps {
+    CMTime frameDuration = CMTimeMake(1, (int32_t)fps);
+    for (AVFrameRateRange *range in format.videoSupportedFrameRateRanges) {
+        if (CMTimeCompare(frameDuration, range.minFrameDuration) >= 0 &&
+            CMTimeCompare(frameDuration, range.maxFrameDuration) <= 0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (AVCaptureDeviceFormat *)sc_engine_bestFormatForDevice:(AVCaptureDevice *)device {
+    if (!device) {
+        return nil;
+    }
+    NSInteger fps = [self sc_engine_configuredFPS];
+    CGSize targetSize = [self sc_engine_targetVideoSize];
+    double targetLongSide = MAX(targetSize.width, targetSize.height);
+    double targetShortSide = MIN(targetSize.width, targetSize.height);
+    double targetArea = targetLongSide * targetShortSide;
+
+    AVCaptureDeviceFormat *exactFormat = nil;
+    AVCaptureDeviceFormat *bestUnderTargetFormat = nil;
+    double bestUnderTargetArea = -1;
+    AVCaptureDeviceFormat *largestFormat = nil;
+    double largestArea = -1;
+
+    for (AVCaptureDeviceFormat *format in device.formats) {
+        CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+        if (dimensions.width <= 0 || dimensions.height <= 0) {
+            continue;
+        }
+        double longSide = MAX(dimensions.width, dimensions.height);
+        double shortSide = MIN(dimensions.width, dimensions.height);
+        BOOL exactSize = fabs(longSide - targetLongSide) < 1.0 &&
+                         fabs(shortSide - targetShortSide) < 1.0;
+        BOOL supportsFPS = [self sc_engine_format:format supportsFPS:fps];
+        if (exactSize && supportsFPS) {
+            return format;
+        }
+        if (!exactFormat && exactSize) {
+            exactFormat = format;
+        }
+        if (supportsFPS) {
+            double area = longSide * shortSide;
+            if (area <= targetArea + 1.0 && area > bestUnderTargetArea) {
+                bestUnderTargetArea = area;
+                bestUnderTargetFormat = format;
+            }
+            if (area > largestArea) {
+                largestArea = area;
+                largestFormat = format;
+            }
+        }
+    }
+
+    if (exactFormat) {
+        return exactFormat;
+    }
+    return bestUnderTargetFormat ?: largestFormat;
+}
+
+- (NSInteger)sc_engine_bestFPSForFormat:(AVCaptureDeviceFormat *)format preferred:(NSInteger)preferred {
+    if ([self sc_engine_format:format supportsFPS:preferred]) {
+        return preferred;
+    }
+    NSInteger bestBelow = 0;
+    NSInteger bestAbove = 0;
+    for (AVFrameRateRange *range in format.videoSupportedFrameRateRanges) {
+        double minSeconds = CMTimeGetSeconds(range.minFrameDuration);
+        double maxSeconds = CMTimeGetSeconds(range.maxFrameDuration);
+        if (minSeconds > 0 && maxSeconds > 0) {
+            NSInteger maxFPS = (NSInteger)(1.0 / minSeconds);
+            NSInteger minFPS = (NSInteger)(1.0 / maxSeconds);
+            if (maxFPS > bestBelow && maxFPS < preferred) {
+                bestBelow = maxFPS;
+            }
+            if (minFPS > preferred && (bestAbove == 0 || minFPS < bestAbove)) {
+                bestAbove = minFPS;
+            }
+        }
+    }
+    if (bestBelow >= 1) {
+        return bestBelow;
+    }
+    if (bestAbove >= 1) {
+        return bestAbove;
+    }
+    return 30;
+}
+
+- (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output {
+    if (!output) {
+        return;
+    }
+    for (AVCaptureConnection *connection in output.connections) {
+        @try {
+            if (!connection.isVideoStabilizationSupported) {
+                continue;
+            }
+            // 优先电影模式（最稳），机型不支持时依次降级
+            AVCaptureVideoStabilizationMode candidates[] = {
+                AVCaptureVideoStabilizationModeCinematic,
+                AVCaptureVideoStabilizationModeAuto,
+                AVCaptureVideoStabilizationModeStandard,
+            };
+            BOOL (*supported)(id, SEL, AVCaptureVideoStabilizationMode) =
+                (BOOL (*)(id, SEL, AVCaptureVideoStabilizationMode))
+                [connection methodForSelector:@selector(isVideoStabilizationModeSupported:)];
+            for (int i = 0; i < 3; i++) {
+                AVCaptureVideoStabilizationMode mode = candidates[i];
+                if (!supported || supported(connection, @selector(isVideoStabilizationModeSupported:), mode)) {
+                    connection.preferredVideoStabilizationMode = mode;
+                    break;
+                }
+            }
+        } @catch (NSException *exception) {
+        }
+    }
+}
+
+- (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device {
+    if (!device) {
+        return;
+    }
+    NSInteger fps = [self sc_engine_configuredFPS];
+    NSError *error = nil;
+    BOOL locked = [device lockForConfiguration:&error];
+    if (locked) {
+        @try {
+            if (format && device.formats && [device.formats containsObject:format]) {
+                device.activeFormat = format;
+            }
+            NSInteger bestFPS = [self sc_engine_bestFPSForFormat:device.activeFormat preferred:fps];
+            CMTime frameDuration = CMTimeMake(1, (int32_t)bestFPS);
+            device.activeVideoMinFrameDuration = frameDuration;
+            device.activeVideoMaxFrameDuration = frameDuration;
+        } @catch (NSException *exception) {
+        }
+        [device unlockForConfiguration];
+    }
+}
+
+- (BOOL)sc_engine_tryStartRunning:(NSString *)eventName {
+    for (NSInteger attempt = 0; attempt < 3; attempt++) {
+        [self.session startRunning];
+        if (self.session.isRunning) {
+            if ([eventName hasPrefix:@"video"]) {
+                [self sc_engine_ensureHapticsAllowed];
+            }
+            return YES;
+        }
+        [NSThread sleepForTimeInterval:0.5];
+    }
+    return NO;
+}
+
+#pragma mark - 手电筒与音频会话
+
+- (void)sc_engine_applyTorchToDevice:(AVCaptureDevice *)device {
+    if ([self sc_engine_cfgBool:@"torchEnabled" def:NO] &&
+        device.position == AVCaptureDevicePositionBack && device.hasTorch) {
+        NSError *error = nil;
+        if ([device lockForConfiguration:&error]) {
+            if ([device isTorchModeSupported:AVCaptureTorchModeOn]) {
+                double level = [self sc_engine_cfgDouble:@"torchLevel" def:0.5];
+                float torchLevel = 1.0f;
+                if ((float)level <= 1.0f) {
+                    torchLevel = (float)level;
+                }
+                if (torchLevel <= 0.1f) {
+                    torchLevel = 0.1f;
+                }
+                [device setTorchModeOnWithLevel:torchLevel error:&error];
+            }
+            [device unlockForConfiguration];
+        }
+    }
+}
+
+- (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device {
+    if (device && device.hasTorch) {
+        @try {
+            [device lockForConfiguration:nil];
+            device.torchMode = AVCaptureTorchModeOff;
+            [device unlockForConfiguration];
+        } @catch (NSException *exception) {
+        }
+    }
+}
+
+- (BOOL)sc_engine_activateAudioSessionForRecording:(BOOL)playAndRecord {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    AVAudioSessionCategory category =
+        playAndRecord ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryRecord;
+    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetooth;
+    if ([self sc_engine_cfgBool:@"mixWithOthers" def:YES]) {
+        options |= AVAudioSessionCategoryOptionMixWithOthers;
+    }
+    if (playAndRecord) {
+        options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
+    }
+
+    NSError *categoryError = nil;
+    [audioSession setCategory:category withOptions:options error:&categoryError];
+    if (categoryError) {
+        return NO;
+    }
+    NSError *hapticsError = nil;
+    BOOL hapticsOK = [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:&hapticsError];
+    if (!hapticsOK) {
+        return NO;
+    }
+    NSError *activeError = hapticsError;
+    [audioSession setActive:YES error:&activeError];
+    return activeError == nil;
+}
+
+- (void)sc_engine_deactivateAudioSessionIfIdle {
+    if (!self.sc_engine_isVideoRecording) {
+        [[AVAudioSession sharedInstance]
+            setActive:NO
+          withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                error:nil];
+        self.hapticEngineReady = NO;
+    }
+}
+
+#pragma mark - 会话搭建与拆除
+
+- (BOOL)sc_engine_setupSessionWithMovieOutput:(BOOL)withMovieOutput recordAudio:(BOOL)recordAudio {
+    NSInteger cameraPosition = [self sc_engine_cfgInt:@"cameraPosition" def:0];
+    AVCaptureDevicePosition position =
+        cameraPosition == 1 ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
+    BOOL ultraWide = [self sc_engine_cfgBool:@"ultraWide" def:NO];
+    AVCaptureDevice *device = [self sc_engine_videoDeviceForPosition:position ultraWide:ultraWide];
+    if (!device) {
+        return NO;
+    }
+
+    AVCaptureSession *session = [[AVCaptureSession alloc] init];
+    AVCaptureDeviceFormat *format = nil;
+    if (!self.forcedPreset) {
+        format = [self sc_engine_bestFormatForDevice:device];
+        if (format && [session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+            session.sessionPreset = AVCaptureSessionPresetInputPriority;
+        } else {
+            session.sessionPreset = [self sc_engine_presetFromQuality];
+        }
+    } else {
+        session.sessionPreset = self.forcedPreset;
+    }
+
+    NSError *error = nil;
+    AVCaptureDeviceInput *videoInput = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+    if (error || !videoInput) {
+        return NO;
+    }
+    if (![session canAddInput:videoInput]) {
+        return NO;
+    }
+    [session addInput:videoInput];
+    self.videoInput = videoInput;
+    self.sessionCameraPosition = (cameraPosition == 1);
+    self.pendingCameraSwitch = NO;
+    self.audioInput = nil;
+
+    if (recordAudio) {
+        AVCaptureDevice *audioDevice = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+        NSError *audioError = nil;
+        AVCaptureDeviceInput *audioInput =
+            [AVCaptureDeviceInput deviceInputWithDevice:audioDevice error:&audioError];
+        if (!audioInput) {
+            return NO;
+        }
+        if (![session canAddInput:audioInput]) {
+            return NO;
+        }
+        [session addInput:audioInput];
+        self.audioInput = audioInput;
+    }
+
+    self.movieOutput = nil;
+    if (withMovieOutput) {
+        AVCaptureMovieFileOutput *movieOutput = [[AVCaptureMovieFileOutput alloc] init];
+        if (![session canAddOutput:movieOutput]) {
+            return NO;
+        }
+        [session addOutput:movieOutput];
+        self.movieOutput = movieOutput;
+    }
+
+    [self sc_engine_applyVideoFormat:format toDevice:device];
+    [self sc_engine_applyTorchToDevice:device];
+    if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+        [self sc_engine_applyVideoStabilizationToOutput:self.movieOutput];
+    }
+
+    if (!recordAudio || [self sc_engine_activateAudioSessionForRecording:YES]) {
+        self.session = session;
+        return YES;
+    }
+    return NO;
+}
+
+- (void)sc_engine_teardownSession {
+    self.tearingDown = YES;
+    @try {
+        if (self.movieOutput.isRecording) {
+            [self.movieOutput stopRecording];
+        }
+        if (self.session.isRunning) {
+            [self.session stopRunning];
+        }
+        [self sc_engine_disableTorchForDevice:self.videoInput.device];
+    } @catch (NSException *exception) {
+    }
+    self.session = nil;
+    self.videoInput = nil;
+    self.audioInput = nil;
+    self.movieOutput = nil;
+    self.videoFinalizing = NO;
+    self.videoSegments = nil;
+    self.currentSegmentURL = nil;
+    self.pendingCameraSwitch = NO;
+    self.sessionCameraPosition = 0;
+    self.tearingDown = NO;
+    [self sc_engine_deactivateAudioSessionIfIdle];
+}
+
+#pragma mark - 输出文件
+
+- (NSString *)sc_engine_fileBaseNameForType:(NSString *)type {
+    NSDate *now = [NSDate date];
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyyMMdd";
+    NSString *dateString = [formatter stringFromDate:now];
+    formatter.dateFormat = @"HHmmssSSS";
+    NSString *timeString = [formatter stringFromDate:now];
+
+    NSString *template = [self sc_engine_cfgString:@"filenameTemplate"
+                                                   def:@"YC-{date}-{time}-{type}"];
+    if (template.length == 0) {
+        template = @"YC-{date}-{time}-{type}";
+    }
+    NSString *name = [template stringByReplacingOccurrencesOfString:@"{date}" withString:dateString];
+    name = [name stringByReplacingOccurrencesOfString:@"{time}" withString:timeString];
+    name = [name stringByReplacingOccurrencesOfString:@"{type}" withString:type];
+    name = [name stringByReplacingOccurrencesOfString:@"{seq}" withString:timeString];
+
+    NSCharacterSet *invalidCharacters =
+        [NSCharacterSet characterSetWithCharactersInString:@"/:\\?%*|\"<>"];
+    name = [[name componentsSeparatedByCharactersInSet:invalidCharacters]
+        componentsJoinedByString:@"_"];
+    if (name.length == 0) {
+        name = [NSString stringWithFormat:@"YC-%@-%@", dateString, type];
+    }
+    return name;
+}
+
+- (NSURL *)sc_engine_outputURLForType:(NSString *)type ext:(NSString *)ext {
+    NSString *folder = [[self sc_engine_cfgString:@"saveFolder" def:@"Camera"] lastPathComponent];
+    if (folder.length == 0) {
+        folder = @"Camera";
+    }
+    NSString *directory = [@"/var/mobile/Media" stringByAppendingPathComponent:folder];
+    NSError *error = nil;
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:&error];
+    SCEngineFixOwnership(directory);
+
+    NSString *fileName = [NSString stringWithFormat:@"%@.%@",
+                                                    [self sc_engine_fileBaseNameForType:type], ext];
+    return [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:fileName]];
+}
+
+#pragma mark - 保存到相册
+
+- (void)sc_engine_saveVideoToLibrary:(NSURL *)url
+                              completion:(void (^)(BOOL success))completion {
+    if (![self sc_engine_cfgBool:@"saveToPhotos" def:NO]) {
+        if (completion) {
+            completion(NO);
+        }
+        return;
+    }
+    @try {
+        PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatus];
+        if (status == PHAuthorizationStatusNotDetermined) {
+            [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus requestedStatus) {
+                if (requestedStatus == PHAuthorizationStatusAuthorized ||
+                    requestedStatus == PHAuthorizationStatusLimited) {
+                    [self sc_engine_performSaveVideo:url completion:completion];
+                } else if (completion) {
+                    completion(NO);
+                }
+            }];
+        } else if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+            [self sc_engine_performSaveVideo:url completion:completion];
+        } else if (completion) {
+            completion(NO);
+        }
+    } @catch (NSException *exception) {
+        if (completion) {
+            completion(NO);
+        }
+    }
+}
+
+- (void)sc_engine_performSaveVideo:(NSURL *)url
+                            completion:(void (^)(BOOL success))completion {
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    unsigned long long fileSize =
+        [[fileManager attributesOfItemAtPath:url.path error:nil] fileSize];
+    if (![fileManager fileExistsAtPath:url.path] || fileSize == 0) {
+        if (completion) {
+            completion(NO);
+        }
+        return;
+    }
+    [[PHPhotoLibrary sharedPhotoLibrary]
+        performChanges:^{
+            [PHAssetCreationRequest creationRequestForAssetFromVideoAtFileURL:url];
+        }
+        completionHandler:^(BOOL success, NSError *error) {
+            if (completion) {
+                completion(success);
+            }
+        }];
+}
+
+- (void)sc_engine_saveToPhotosAndCleanup:(NSURL *)url cleanupURLs:(NSArray *)cleanupURLs {
+    [self sc_engine_saveVideoToLibrary:url
+                                completion:^(BOOL success) {
+                                    if (!success) {
+                                        return;
+                                    }
+                                    NSFileManager *fileManager = [NSFileManager defaultManager];
+                                    for (NSURL *cleanupURL in cleanupURLs) {
+                                        if (cleanupURL) {
+                                            [fileManager removeItemAtURL:cleanupURL error:nil];
+                                        }
+                                    }
+                                }];
+}
+
+- (void)sc_engine_savePhotoToLibrary:(NSURL *)url
+                              completion:(void (^)(BOOL success))completion {
+    @try {
+        PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatus];
+        if (status == PHAuthorizationStatusNotDetermined) {
+            [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus requestedStatus) {
+                if (requestedStatus == PHAuthorizationStatusAuthorized ||
+                    requestedStatus == PHAuthorizationStatusLimited) {
+                    [self sc_engine_performSavePhoto:url completion:completion];
+                } else if (completion) {
+                    completion(NO);
+                }
+            }];
+        } else if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+            [self sc_engine_performSavePhoto:url completion:completion];
+        } else if (completion) {
+            completion(NO);
+        }
+    } @catch (NSException *exception) {
+        if (completion) {
+            completion(NO);
+        }
+    }
+}
+
+- (void)sc_engine_performSavePhoto:(NSURL *)url
+                            completion:(void (^)(BOOL success))completion {
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    unsigned long long fileSize =
+        [[fileManager attributesOfItemAtPath:url.path error:nil] fileSize];
+    if (![fileManager fileExistsAtPath:url.path] || fileSize == 0) {
+        if (completion) {
+            completion(NO);
+        }
+        return;
+    }
+    [[PHPhotoLibrary sharedPhotoLibrary]
+        performChanges:^{
+            [PHAssetCreationRequest creationRequestForAssetFromImageAtFileURL:url];
+        }
+        completionHandler:^(BOOL success, NSError *error) {
+            if (completion) {
+                completion(success);
+            }
+        }];
+}
+
+#pragma mark - 震动反馈
+
+- (void)sc_engine_ensureHapticsAllowed {
+    [[AVAudioSession sharedInstance]
+        setAllowHapticsAndSystemSoundsDuringRecording:YES
+                                                error:nil];
+}
+
+- (BOOL)sc_engine_playCoreHapticWithIntensity:(double)intensity
+                                        sharpness:(double)sharpness
+                                         duration:(double)duration {
+    duration = MAX(duration, 0.05);
+    @try {
+        if (!self.hapticEngine) {
+            NSError *error = nil;
+            CHHapticEngine *engine =
+                [[CHHapticEngine alloc] initWithAudioSession:[AVAudioSession sharedInstance] error:&error];
+            if (!engine || error) {
+                return NO;
+            }
+            __weak SCEngineRecorder *weakSelf = self;
+            engine.resetHandler = ^{
+                weakSelf.hapticEngineReady = NO;
+                weakSelf.hapticEngine = nil;
+            };
+            engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    weakSelf.hapticEngineReady = NO;
+                });
+            };
+            self.hapticEngine = engine;
+        }
+
+        if (!self.hapticEngineReady) {
+            NSError *error = nil;
+            BOOL started = [self.hapticEngine startAndReturnError:&error];
+            if (error || !started) {
+                return NO;
+            }
+            self.hapticEngineReady = YES;
+        }
+
+        CHHapticEventParameter *intensityParameter =
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity
+                                                          value:(float)intensity];
+        CHHapticEventParameter *sharpnessParameter =
+            [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness
+                                                          value:(float)sharpness];
+        CHHapticEvent *event =
+            [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+                                          parameters:@[intensityParameter, sharpnessParameter]
+                                        relativeTime:0
+                                            duration:duration];
+        NSError *patternError = nil;
+        CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event]
+                                                                parameters:@[]
+                                                                     error:&patternError];
+        if (!pattern || patternError) {
+            return NO;
+        }
+        
+        
+        
+        for (NSInteger attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) {
+                self.hapticEngineReady = NO;
+                NSError *restartError = nil;
+                BOOL restarted = [self.hapticEngine startAndReturnError:&restartError];
+                if (!restarted || restartError) {
+                    return NO;
+                }
+                self.hapticEngineReady = YES;
+            }
+            NSError *playerError = nil;
+            id<CHHapticPatternPlayer> player =
+                [self.hapticEngine createPlayerWithPattern:pattern error:&playerError];
+            if (!player || playerError) {
+                continue;
+            }
+            NSError *startError = nil;
+            BOOL started = [player startAtTime:0 error:&startError];
+            if (started && !startError) {
+                
+                
+                
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                             (int64_t)((duration + 0.3) * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                                   (void)player;
+                               });
+                return YES;
+            }
+        }
+        return NO;
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
+- (void)sc_engine_fireHapticForEvent:(NSString *)eventName {
+    if (![self sc_engine_cfgBool:@"hapticEnabled" def:YES]) {
+        return;
+    }
+    double intensity;
+    double duration;
+    NSInteger repeatCount = 1;
+    if ([eventName isEqualToString:@"front"]) {
+        intensity = 0.85;
+        duration = 0.12;
+    } else if ([eventName isEqualToString:@"back"]) {
+        intensity = 1.0;
+        duration = 0.22;
+    } else if ([eventName isEqualToString:@"photo"]) {
+        intensity = 1.0;
+        duration = 0.15;
+    } else if ([eventName isEqualToString:@"videoStart"]) {
+        intensity = 1.0;
+        duration = 0.20;
+        repeatCount = MAX(1, MIN(3, [self sc_engine_cfgInt:@"videoStartHapticCount" def:2]));
+    } else if ([eventName isEqualToString:@"video"]) {
+        intensity = 1.0;
+        duration = 0.20;
+        repeatCount = MAX(1, MIN(3, [self sc_engine_cfgInt:@"videoStopHapticCount" def:1]));
+    } else {
+        intensity = 1.0;
+        duration = 0.20;
+    }
+    NSInteger strength = [self sc_engine_cfgInt:@"hapticStrength" def:2];
+    double scale = strength <= 0 ? 0.3 : (strength == 1 ? 0.6 : 1.0);
+    intensity = MIN(intensity * scale, 1.0);
+    double sharpness = 0.3 + 0.4 * intensity;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            [self sc_engine_ensureHapticsAllowed];
+
+            for (NSInteger index = 0; index < repeatCount; index++) {
+                dispatch_block_t fire = ^{
+                    @try {
+                        UIImpactFeedbackStyle style;
+                        if (intensity < 0.34) {
+                            style = UIImpactFeedbackStyleLight;
+                        } else if (intensity < 0.67) {
+                            style = UIImpactFeedbackStyleMedium;
+                        } else {
+                            style = UIImpactFeedbackStyleHeavy;
+                        }
+
+                        UIImpactFeedbackGenerator *generator;
+                        if (style == UIImpactFeedbackStyleLight) {
+                            if (!self.feedbackGeneratorLight) {
+                                self.feedbackGeneratorLight =
+                                    [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+                            }
+                            generator = self.feedbackGeneratorLight;
+                        } else if (style == UIImpactFeedbackStyleMedium) {
+                            if (!self.feedbackGeneratorMedium) {
+                                self.feedbackGeneratorMedium =
+                                    [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+                            }
+                            generator = self.feedbackGeneratorMedium;
+                        } else {
+                            if (!self.feedbackGeneratorHeavy) {
+                                self.feedbackGeneratorHeavy =
+                                    [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+                            }
+                            generator = self.feedbackGeneratorHeavy;
+                        }
+                        [generator prepare];
+                        if ([generator respondsToSelector:@selector(impactOccurredWithIntensity:)]) {
+                            [generator impactOccurredWithIntensity:MIN(intensity, 1.0)];
+                        } else {
+                            [generator impactOccurred];
+                        }
+
+                        [self sc_engine_playCoreHapticWithIntensity:intensity
+                                                              sharpness:sharpness
+                                                               duration:duration];
+                    } @catch (NSException *exception) {
+                    }
+                };
+                if (index == 0) {
+                    fire();
+                } else {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                                 (int64_t)(index * 0.38 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), fire);
+                }
+            }
+        } @catch (NSException *exception) {
+        }
+    });
+}
+
+#pragma mark - 状态广播
+
+- (void)sc_engine_broadcastState {
+    NSMutableDictionary *state =
+        [[NSDictionary dictionaryWithContentsOfFile:SCEngineStateFilePath] mutableCopy];
+    if (!state) {
+        state = [NSMutableDictionary dictionary];
+    }
+    int pid = getpid();
+    if (self.sc_engine_isVideoRecording) {
+        state[@"video"] = @YES;
+        state[@"videoOwner"] = @(pid);
+    } else if ([state[@"videoOwner"] intValue] == pid) {
+        state[@"video"] = @NO;
+    }
+    [state writeToFile:SCEngineStateFilePath atomically:YES];
+    @try {
+        chmod(SCEngineStateFilePath.fileSystemRepresentation, 0666);
+    } @catch (NSException *exception) {
+    }
+}
+
+#pragma mark - 录制控制入口
+
+- (void)sc_engine_toggleVideo {
+    dispatch_async(self.sessionQueue, ^{
+        if (self.sc_engine_isVideoRecording) {
+            [self sc_engine_innerStopVideo];
+        } else {
+            [self sc_engine_innerStartVideo];
+        }
+    });
+}
+
+- (void)sc_engine_switchCamera {
+    dispatch_async(self.sessionQueue, ^{
+        @try {
+            if (!self.sc_engine_isVideoRecording || !self.session || !self.videoInput ||
+                !self.movieOutput) {
+                return;
+            }
+            NSInteger currentPosition = self.sessionCameraPosition;
+            BOOL ultraWide = [self sc_engine_cfgBool:@"ultraWide" def:NO];
+            AVCaptureDevicePosition newPosition =
+                currentPosition == 1 ? AVCaptureDevicePositionBack : AVCaptureDevicePositionFront;
+            AVCaptureDevice *device = [self sc_engine_videoDeviceForPosition:newPosition
+                                                                       ultraWide:ultraWide];
+            if (!device) {
+                [self sc_engine_fireHapticForEvent:@"video"];
+                return;
+            }
+            NSError *error = nil;
+            AVCaptureDeviceInput *newInput = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+            if (!newInput || error) {
+                [self sc_engine_fireHapticForEvent:@"video"];
+                return;
+            }
+
+            self.pendingCameraSwitch = YES;
+            [self.session beginConfiguration];
+            [self.session removeInput:self.videoInput];
+            if ([self.session canAddInput:newInput]) {
+                [self.session addInput:newInput];
+                self.videoInput = newInput;
+                self.sessionCameraPosition = (currentPosition != 1);
+                [self.session commitConfiguration];
+
+                AVCaptureDeviceFormat *format = [self sc_engine_bestFormatForDevice:device];
+                [self sc_engine_applyVideoFormat:format toDevice:device];
+                [self sc_engine_applyTorchToDevice:device];
+                [self sc_engine_fireHapticForEvent:currentPosition == 1 ? @"back" : @"front"];
+            } else {
+                [self.session addInput:self.videoInput];
+                [self.session commitConfiguration];
+                self.pendingCameraSwitch = NO;
+                [self sc_engine_fireHapticForEvent:@"video"];
+            }
+        } @catch (NSException *exception) {
+            self.pendingCameraSwitch = NO;
+            [self sc_engine_fireHapticForEvent:@"video"];
+        }
+    });
+}
+
+- (void)sc_engine_continueRecordingAfterCameraSwitch {
+    if (!self.sc_engine_isVideoRecording || !self.session || !self.movieOutput ||
+        self.movieOutput.isRecording) {
+        return;
+    }
+    if (!self.session.isRunning) {
+        [self.session startRunning];
+    }
+    if (self.session.isRunning && self.movieOutput.connections.count > 0) {
+        NSURL *segmentURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
+        self.currentSegmentURL = segmentURL;
+        [self sc_engine_applyVideoOrientationToOutput];
+        [self.movieOutput startRecordingToOutputFileURL:segmentURL recordingDelegate:self];
+        [self sc_engine_broadcastState];
+        return;
+    }
+    
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                   self.sessionQueue, ^{
+                       if (!self.sc_engine_isVideoRecording || !self.movieOutput ||
+                           self.movieOutput.isRecording) {
+                           return;
+                       }
+                       if (!self.session.isRunning) {
+                           [self.session startRunning];
+                       }
+                       if (self.session.isRunning && self.movieOutput.connections.count > 0) {
+                           NSURL *segmentURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
+                           self.currentSegmentURL = segmentURL;
+                           [self sc_engine_applyVideoOrientationToOutput];
+                           [self.movieOutput startRecordingToOutputFileURL:segmentURL
+                                                         recordingDelegate:self];
+                           [self sc_engine_broadcastState];
+                       }
+                   });
+}
+
+#pragma mark - 拍照
+
+- (void)sc_engine_capturePhoto {
+    dispatch_async(self.sessionQueue, ^{
+        [self sc_engine_innerCapturePhoto];
+    });
+}
+
+// 总开关被关掉时调用：正在录就先停，再整体拆会话
+- (void)sc_engine_abortAll {
+    dispatch_async(self.sessionQueue, ^{
+        @try {
+            if (self.movieOutput.isRecording) {
+                [self.movieOutput stopRecording];
+            }
+            [self sc_engine_teardownSession];
+        } @catch (NSException *exception) {
+        }
+    });
+}
+
+- (void)sc_engine_cleanupPhotoSession {
+    
+    
+    
+    
+    if (!self.sc_engine_isVideoRecording) {
+        SCEngineCompatClearPrewrittenState();
+    }
+    AVCaptureSession *photoSession = self.photoSession;
+    AVCaptureDeviceInput *photoInput = self.photoInput;
+    self.photoSession = nil;
+    self.photoOutput = nil;
+    self.photoInput = nil;
+    self.currentPhotoURL = nil;
+    @try {
+        if (photoSession.isRunning) {
+            [photoSession stopRunning];
+        }
+        [self sc_engine_disableTorchForDevice:photoInput.device];
+    } @catch (NSException *exception) {
+    }
+}
+
+- (void)sc_engine_innerCapturePhoto {
+    if (![self sc_engine_cfgBool:@"photoEnabled" def:YES]) {
+        return;
+    }
+    if (self.sc_engine_isVideoRecording || self.videoFinalizing || self.session ||
+        self.photoOutput) {
+        return;
+    }
+    if (![self sc_engine_ensureVideoPermission]) {
+        return;
+    }
+    NSInteger cameraPosition = [self sc_engine_cfgInt:@"cameraPosition" def:0];
+    AVCaptureDevicePosition position =
+        cameraPosition == 1 ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
+    BOOL ultraWide = [self sc_engine_cfgBool:@"ultraWide" def:NO];
+    AVCaptureDevice *device = [self sc_engine_videoDeviceForPosition:position ultraWide:ultraWide];
+    if (!device) {
+        return;
+    }
+    NSError *error = nil;
+    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+    if (!input || error) {
+        return;
+    }
+
+    AVCaptureSession *session = [[AVCaptureSession alloc] init];
+    session.sessionPreset = AVCaptureSessionPresetPhoto;
+    if (![session canAddInput:input]) {
+        return;
+    }
+    [session addInput:input];
+    AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
+    if (![session canAddOutput:photoOutput]) {
+        return;
+    }
+    [session addOutput:photoOutput];
+    self.photoInput = input;
+    self.photoOutput = photoOutput;
+    self.photoSession = session;
+    [self sc_engine_applyTorchToDevice:device];
+
+    
+    
+    
+    
+    SCEngineCompatPrewriteState();
+    [session startRunning];
+    if (!session.isRunning) {
+        [self sc_engine_cleanupPhotoSession];
+        return;
+    }
+
+    AVCaptureConnection *connection = [photoOutput connectionWithMediaType:AVMediaTypeVideo];
+    if (connection.isVideoOrientationSupported) {
+        connection.videoOrientation = SCEngineCurrentVideoOrientation();
+    }
+    self.currentPhotoURL = [self sc_engine_outputURLForType:@"photo" ext:@"jpg"];
+    AVCapturePhotoSettings *settings = [AVCapturePhotoSettings photoSettings];
+    if ([photoOutput.supportedFlashModes containsObject:@(AVCaptureFlashModeOff)]) {
+        settings.flashMode = AVCaptureFlashModeOff;
+    }
+    // 拍照静音：AVCapturePhotoSettings 上只有私有开关，找不到就退回系统默认，绝不抛异常
+    if ([self sc_engine_cfgBool:@"photoSilent" def:NO]) {
+        SEL silentSelector = NSSelectorFromString(@"setShutterSound:");
+        if ([settings respondsToSelector:silentSelector]) {
+            @try {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, silentSelector, NO);
+            } @catch (NSException *exception) {
+            }
+        } else if ([settings respondsToSelector:NSSelectorFromString(@"setShutterSoundEnabled:")]) {
+            @try {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(settings,
+                                                       NSSelectorFromString(@"setShutterSoundEnabled:"), NO);
+            } @catch (NSException *exception) {
+            }
+        }
+    }
+    [photoOutput capturePhotoWithSettings:settings delegate:self];
+    [self sc_engine_fireHapticForEvent:@"photo"];
+}
+
+- (void)captureOutput:(AVCapturePhotoOutput *)output
+    didFinishProcessingPhoto:(AVCapturePhoto *)photo
+                       error:(NSError *)error {
+    NSURL *photoURL = self.currentPhotoURL;
+    NSData *photoData = nil;
+    if (photo && !error) {
+        photoData = photo.fileDataRepresentation;
+    }
+    dispatch_async(self.sessionQueue, ^{
+        NSURL *savedURL = nil;
+        if (photoData.length > 0 && photoURL) {
+            if ([photoData writeToFile:photoURL.path atomically:YES]) {
+                SCEngineFixOwnership(photoURL.path);
+                savedURL = photoURL;
+            }
+        }
+        [self sc_engine_cleanupPhotoSession];
+        if (savedURL && [self sc_engine_cfgBool:@"saveToPhotos" def:NO]) {
+            [self sc_engine_savePhotoToLibrary:savedURL
+                                        completion:^(BOOL success) {
+                                            if (success) {
+                                                [[NSFileManager defaultManager]
+                                                    removeItemAtURL:savedURL
+                                                              error:nil];
+                                            }
+                                        }];
+        }
+    });
+}
+
+#pragma mark - 视频开始与停止
+
+- (void)sc_engine_innerStartVideo {
+    if (self.sc_engine_isVideoRecording) {
+        return;
+    }
+
+    
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:SCEngineStateFilePath];
+    int pid = getpid();
+    int owner = [state[@"videoOwner"] intValue];
+    if ([state[@"video"] boolValue] && owner != pid) {
+        if (owner > 0) {
+            if (kill(owner, 0) == 0) {
+                return;
+            }
+            if (errno != ESRCH) {
+                return;
+            }
+        }
+        NSMutableDictionary *mutableState = [state mutableCopy];
+        if (!mutableState) {
+            mutableState = [NSMutableDictionary dictionary];
+        }
+        mutableState[@"video"] = @NO;
+        mutableState[@"videoOwner"] = @0;
+        [mutableState writeToFile:SCEngineStateFilePath atomically:YES];
+        @try {
+            chmod(SCEngineStateFilePath.fileSystemRepresentation, 0666);
+        } @catch (NSException *exception) {
+        }
+    }
+
+    BOOL recordVideo = [self sc_engine_cfgBool:@"recordVideo" def:YES];
+    BOOL recordAudio = NO;
+    if (!recordVideo || ![self sc_engine_ensureVideoPermission]) {
+        [self sc_engine_broadcastState];
+        return;
+    }
+    recordAudio = [self sc_engine_cfgBool:@"recordAudio" def:YES];
+    if (recordAudio && ![self sc_engine_ensureAudioPermission]) {
+        [self sc_engine_broadcastState];
+        return;
+    }
+
+    
+    
+    
+    
+    SCEngineCompatPrewriteState();
+    
+    BOOL started = NO;
+    if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:recordAudio]) {
+        if ([self sc_engine_tryStartRunning:@"video"]) {
+            started = YES;
+        } else {
+            [self sc_engine_teardownSession];
+            if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:NO] &&
+                [self sc_engine_tryStartRunning:@"video-无音频"]) {
+                started = YES;
+            } else {
+                [self sc_engine_teardownSession];
+                self.forcedPreset = AVCaptureSessionPresetMedium;
+                if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:NO]) {
+                    started = [self sc_engine_tryStartRunning:@"video-中画质"];
+                }
+                self.forcedPreset = nil;
+            }
+        }
+    }
+    if (!started) {
+        [self sc_engine_teardownSession];
+        [self sc_engine_broadcastState];
+        return;
+    }
+
+    NSURL *videoURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
+    self.currentVideoURL = videoURL;
+    self.currentSegmentURL = videoURL;
+    self.videoSegments = [NSMutableArray array];
+    self.videoFinalizing = NO;
+    [self sc_engine_applyVideoOrientationToOutput];
+    [self.movieOutput startRecordingToOutputFileURL:videoURL recordingDelegate:self];
+    self.sc_engine_isVideoRecording = YES;
+    [self sc_engine_fireHapticForEvent:@"videoStart"];
+    [self sc_engine_broadcastState];
+}
+
+- (void)sc_engine_innerStopVideo {
+    if (!self.sc_engine_isVideoRecording) {
+        if (self.videoSegments.count > 0 && !self.videoFinalizing) {
+            [self sc_engine_finalizeVideoSegments];
+        }
+        return;
+    }
+
+    self.sc_engine_isVideoRecording = NO;
+    self.pendingCameraSwitch = NO;
+    [self sc_engine_disableTorchForDevice:self.videoInput.device];
+    if (self.movieOutput.isRecording) {
+        [self.movieOutput stopRecording];
+    } else {
+        
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+                           if (!self.videoFinalizing) {
+                               [self sc_engine_finalizeVideoSegments];
+                           }
+                       });
+    }
+    [self sc_engine_fireHapticForEvent:@"video"];
+    [self sc_engine_broadcastState];
+
+    
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)),
+                   self.sessionQueue, ^{
+                       if (self.videoFinalizing) {
+                           return;
+                       }
+                       if (!self.sc_engine_isVideoRecording &&
+                           self.videoSegments.count > 0) {
+                           [self sc_engine_finalizeVideoSegments];
+                           return;
+                       }
+                       if (self.session && self.videoSegments.count == 0) {
+                           [self sc_engine_teardownSession];
+                       }
+                   });
+}
+
+- (BOOL)sc_engine_ownsSession:(AVCaptureSession *)session {
+    if (!session) {
+        return NO;
+    }
+    return self.session == session;
+}
+
+- (void)captureOutput:(AVCaptureFileOutput *)output
+    didFinishRecordingToOutputFileAtURL:(NSURL *)outputFileURL
+                        fromConnections:(NSArray *)connections
+                                  error:(NSError *)error {
+    SCEngineFixOwnership(outputFileURL.path);
+    unsigned long long fileSize =
+        [[[NSFileManager defaultManager] attributesOfItemAtPath:outputFileURL.path error:nil] fileSize];
+    dispatch_async(self.sessionQueue, ^{
+        if (!self.videoSegments) {
+            self.videoSegments = [NSMutableArray array];
+        }
+        BOOL alreadyRecorded = NO;
+        for (NSURL *segmentURL in self.videoSegments) {
+            if ([segmentURL.path isEqualToString:outputFileURL.path]) {
+                alreadyRecorded = YES;
+                break;
+            }
+        }
+        if (!alreadyRecorded && fileSize > 0) {
+            [self.videoSegments addObject:outputFileURL];
+        }
+
+        if (self.pendingCameraSwitch && self.sc_engine_isVideoRecording) {
+            self.pendingCameraSwitch = NO;
+            [self sc_engine_continueRecordingAfterCameraSwitch];
+        } else if (!self.sc_engine_isVideoRecording) {
+            [self sc_engine_finalizeVideoSegments];
+        }
+    });
+}
+
+#pragma mark - 分段合并与收尾
+
+- (void)sc_engine_finalizeVideoSegments {
+    if (self.videoFinalizing) {
+        return;
+    }
+    self.videoFinalizing = YES;
+
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSMutableArray *validSegments = [NSMutableArray array];
+    for (NSURL *segmentURL in self.videoSegments ?: @[]) {
+        NSDictionary *attributes = [fileManager attributesOfItemAtPath:segmentURL.path error:nil];
+        if (attributes && [attributes fileSize] > 0) {
+            [validSegments addObject:segmentURL];
+        }
+    }
+    self.videoSegments = nil;
+    self.currentSegmentURL = nil;
+
+    if (validSegments.count == 0) {
+        self.videoFinalizing = NO;
+        [self sc_engine_teardownSession];
+        return;
+    }
+
+    BOOL saveToPhotos = [self sc_engine_cfgBool:@"saveToPhotos" def:NO];
+    NSMutableArray *cleanupURLs = [NSMutableArray arrayWithArray:validSegments];
+
+    if (validSegments.count == 1) {
+        NSURL *videoURL = validSegments.firstObject;
+        SCEngineFixOwnership(videoURL.path);
+        self.currentVideoURL = videoURL;
+        if (saveToPhotos) {
+            [self sc_engine_saveToPhotosAndCleanup:videoURL cleanupURLs:cleanupURLs];
+        } else {
+            [self sc_engine_saveVideoToLibrary:videoURL completion:nil];
+        }
+        self.videoFinalizing = NO;
+        [self sc_engine_teardownSession];
+        return;
+    }
+
+    
+    AVMutableComposition *composition = [AVMutableComposition composition];
+    for (AVMediaType mediaType in @[AVMediaTypeVideo, AVMediaTypeAudio]) {
+        AVMutableCompositionTrack *compositionTrack =
+            [composition addMutableTrackWithMediaType:mediaType
+                                     preferredTrackID:kCMPersistentTrackID_Invalid];
+        if (!compositionTrack) {
+            continue;
+        }
+        CMTime cursorTime = kCMTimeZero;
+        CGAffineTransform preferredTransform = CGAffineTransformIdentity;
+        BOOL hasPreferredTransform = NO;
+        for (NSURL *segmentURL in validSegments) {
+            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:segmentURL options:nil];
+            NSArray *tracks = [asset tracksWithMediaType:mediaType];
+            if (tracks.count == 0) {
+                continue;
+            }
+            AVAssetTrack *track = tracks.firstObject;
+            if ([mediaType isEqualToString:AVMediaTypeVideo] && !hasPreferredTransform) {
+                preferredTransform = track.preferredTransform;
+                hasPreferredTransform = YES;
+            }
+            CMTimeRange timeRange = CMTimeRangeMake(kCMTimeZero, asset.duration);
+            NSError *insertError = nil;
+            if (![compositionTrack insertTimeRange:timeRange
+                                           ofTrack:track
+                                            atTime:cursorTime
+                                             error:&insertError]) {
+                self.videoFinalizing = NO;
+                [self sc_engine_teardownSession];
+                return;
+            }
+            cursorTime = CMTimeAdd(cursorTime, asset.duration);
+        }
+        if ([mediaType isEqualToString:AVMediaTypeVideo] && hasPreferredTransform) {
+            compositionTrack.preferredTransform = preferredTransform;
+        }
+    }
+
+    NSString *mergedFileName =
+        [NSString stringWithFormat:@"YC-merge-%@.mov", [NSUUID UUID].UUIDString];
+    NSURL *mergedTempURL = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:mergedFileName]];
+    NSURL *mergedURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
+    [cleanupURLs addObject:mergedTempURL];
+    [cleanupURLs addObject:mergedURL];
+
+    AVAssetExportSession *exportSession =
+        [AVAssetExportSession exportSessionWithAsset:composition
+                                          presetName:AVAssetExportPresetPassthrough];
+    if (!exportSession) {
+        NSURL *videoURL = validSegments.firstObject;
+        if (saveToPhotos) {
+            [self sc_engine_saveToPhotosAndCleanup:videoURL cleanupURLs:cleanupURLs];
+        } else {
+            [self sc_engine_saveVideoToLibrary:videoURL completion:nil];
+        }
+        self.videoFinalizing = NO;
+        [self sc_engine_teardownSession];
+        return;
+    }
+
+    exportSession.outputURL = mergedTempURL;
+    exportSession.outputFileType = AVFileTypeQuickTimeMovie;
+    exportSession.shouldOptimizeForNetworkUse = NO;
+
+    __weak SCEngineRecorder *weakSelf = self;
+    [exportSession exportAsynchronouslyWithCompletionHandler:^{
+        SCEngineRecorder *strongSelf = weakSelf;
+        dispatch_async(strongSelf.sessionQueue, ^{
+            NSFileManager *manager = [NSFileManager defaultManager];
+            if (exportSession.status == AVAssetExportSessionStatusCompleted &&
+                [manager fileExistsAtPath:mergedTempURL.path]) {
+                if ([manager fileExistsAtPath:mergedURL.path]) {
+                    [manager removeItemAtURL:mergedURL error:nil];
+                }
+                NSError *moveError = nil;
+                if ([manager moveItemAtURL:mergedTempURL toURL:mergedURL error:&moveError]) {
+                    SCEngineFixOwnership(mergedURL.path);
+                    strongSelf.currentVideoURL = mergedURL;
+                    if (saveToPhotos) {
+                        [strongSelf sc_engine_saveToPhotosAndCleanup:mergedURL
+                                                             cleanupURLs:cleanupURLs];
+                    } else {
+                        for (NSURL *segmentURL in validSegments) {
+                            if (![segmentURL.path isEqualToString:mergedURL.path]) {
+                                [manager removeItemAtURL:segmentURL error:nil];
+                            }
+                        }
+                        [strongSelf sc_engine_saveVideoToLibrary:mergedURL completion:nil];
+                    }
+                } else if (saveToPhotos) {
+                    [strongSelf sc_engine_saveToPhotosAndCleanup:mergedTempURL
+                                                         cleanupURLs:cleanupURLs];
+                } else {
+                    [strongSelf sc_engine_saveVideoToLibrary:mergedTempURL completion:nil];
+                    [manager removeItemAtURL:mergedTempURL error:nil];
+                }
+            } else {
+                NSURL *fallbackURL = validSegments.firstObject;
+                if (saveToPhotos) {
+                    [strongSelf sc_engine_saveToPhotosAndCleanup:fallbackURL
+                                                         cleanupURLs:cleanupURLs];
+                } else {
+                    [strongSelf sc_engine_saveVideoToLibrary:fallbackURL completion:nil];
+                }
+            }
+
+            if (!saveToPhotos) {
+                [manager removeItemAtURL:mergedTempURL error:nil];
+            }
+            strongSelf.videoFinalizing = NO;
+            [strongSelf sc_engine_teardownSession];
+        });
+    }];
+}
+
+@end

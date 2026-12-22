@@ -8,14 +8,20 @@ INSTALL_TARGET_PROCESSES = SpringBoard mediaserverd Preferences
 
 include $(THEOS)/makefiles/common.mk
 
+# 老 clang 不认这个开关，能识别才加（ysxj 引擎的 ObjC class RO ptrauth 加固）
+SC_PAC_CFLAGS := $(shell printf 'int main(void){return 0;}' | clang -x c -fno-ptrauth-objc-class-ro -fsyntax-only - 2>/dev/null && echo -fno-ptrauth-objc-class-ro)
+
 SC_COMMON_CFLAGS = -fobjc-arc -Wno-unused-variable -Wno-unused-value \
     -Wno-deprecated-declarations -Wno-nullability-completeness \
     -Wno-unused-function -Wno-incompatible-pointer-types
 
 TWEAK_NAME = SneakyCamCore
-SneakyCamCore_FILES = Tweak.xm SCCaptureManager.m SCPaths.m
-SneakyCamCore_CFLAGS = $(SC_COMMON_CFLAGS)
-SneakyCamCore_FRAMEWORKS = Foundation UIKit AVFoundation Photos AudioToolbox CoreMedia
+SneakyCamCore_FILES = Engine/SCInstall.mm Engine/SCConfig.m Engine/SCController.m \
+    Engine/SCGestureHandler.m Engine/SCIndicatorHook.m Engine/SCKeyState.m \
+    Engine/SCRecorder.m Engine/SCCompat.m SCPaths.m
+SneakyCamCore_CFLAGS = $(SC_COMMON_CFLAGS) $(SC_PAC_CFLAGS)
+SneakyCamCore_FRAMEWORKS = Foundation UIKit AVFoundation AVFAudio Photos \
+    AudioToolbox CoreMedia CoreGraphics QuartzCore CoreHaptics
 
 TWEAK_NAME += SneakySupport
 SneakySupport_FILES = Support.xm
