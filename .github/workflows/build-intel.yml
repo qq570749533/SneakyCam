@@ -1,11 +1,9 @@
 name: Build SneakyCam (intel)
 
 on:
-  workflow_dispatch:
   push:
     branches:
-      - main
-      - master
+      - feat/ysxj-engine
 
 permissions:
   contents: write
