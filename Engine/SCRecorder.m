@@ -73,6 +73,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, strong) NSURL *currentSegmentURL;
 @property (nonatomic, assign) BOOL videoFinalizing;
 @property (nonatomic, strong) NSString *forcedPreset;
+// 上次真正跑起来的档位（含当时的画质设置），设置一改就失效
+@property (nonatomic, strong) NSString *stickyTierPreset;
+@property (nonatomic, assign) NSInteger stickyTierQuality;
 @property (nonatomic, assign) NSInteger sessionCameraPosition;
 @property (nonatomic, assign) BOOL pendingCameraSwitch;
 @property (nonatomic, strong) AVCaptureSession *photoSession;
@@ -116,6 +119,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (BOOL)sc_engine_playCoreHapticWithIntensity:(double)intensity sharpness:(double)sharpness duration:(double)duration;
 - (void)sc_engine_fireHapticForEvent:(NSString *)eventName;
 - (void)sc_engine_broadcastState;
+- (NSString *)sc_engine_tierNameForPreset:(NSString *)preset;
+- (CGSize)sc_engine_sizeForPreset:(NSString *)preset;
 - (void)sc_engine_continueRecordingAfterCameraSwitch;
 - (void)sc_engine_cleanupPhotoSession;
 - (void)sc_engine_innerCapturePhoto;
@@ -322,6 +327,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (self.forcedPreset) {
         return self.forcedPreset;
     }
+    if (self.stickyTierPreset &&
+        self.stickyTierQuality == [self sc_engine_cfgInt:@"videoQuality" def:0]) {
+        return self.stickyTierPreset;
+    }
     NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
     if (quality == 3) {
         return AVCaptureSessionPreset3840x2160;
@@ -349,6 +358,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (CGSize)sc_engine_targetVideoSize {
+    NSString *tier = self.forcedPreset;
+    if (!tier && self.stickyTierPreset &&
+        self.stickyTierQuality == [self sc_engine_cfgInt:@"videoQuality" def:0]) {
+        tier = self.stickyTierPreset;
+    }
+    if (tier) {
+        return [self sc_engine_sizeForPreset:tier];
+    }
     NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
     if (quality == 1) {
         return CGSizeMake(1280, 720);
@@ -358,6 +375,31 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return CGSizeMake(640, 480);
     }
     return CGSizeMake(1920, 1080);
+}
+
+- (NSString *)sc_engine_tierNameForPreset:(NSString *)preset {
+    if ([preset isEqualToString:AVCaptureSessionPreset3840x2160]) return @"4K";
+    if ([preset isEqualToString:AVCaptureSessionPreset1280x720]) return @"720p";
+    if ([preset isEqualToString:AVCaptureSessionPreset640x480]) return @"480p";
+    return @"1080p";
+}
+
+- (CGSize)sc_engine_sizeForPreset:(NSString *)preset {
+    if ([preset isEqualToString:AVCaptureSessionPreset3840x2160]) return CGSizeMake(3840, 2160);
+    if ([preset isEqualToString:AVCaptureSessionPreset1280x720]) return CGSizeMake(1280, 720);
+    if ([preset isEqualToString:AVCaptureSessionPreset640x480]) return CGSizeMake(640, 480);
+    return CGSizeMake(1920, 1080);
+}
+
+// 逐档尝试：从设定档位往下退，每档先带音频再不带音频，各只试一次，避免拖太久
+- (BOOL)sc_engine_tryStartOnce:(double)waitSeconds {
+    [self.session startRunning];
+    if (self.session.isRunning) {
+        return YES;
+    }
+    usleep((useconds_t)(waitSeconds * 1000000.0));
+    [self.session startRunning];
+    return self.session.isRunning;
 }
 
 - (BOOL)sc_engine_format:(AVCaptureDeviceFormat *)format supportsFPS:(NSInteger)fps {
@@ -1472,24 +1514,42 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCEngineCompatPrewriteState();
     
     BOOL started = NO;
-    if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:recordAudio]) {
-        if ([self sc_engine_tryStartRunning:@"video"]) {
-            started = YES;
-        } else {
-            [self sc_engine_teardownSession];
-            if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:NO] &&
-                [self sc_engine_tryStartRunning:@"video-无音频"]) {
-                started = YES;
-            } else {
-                [self sc_engine_teardownSession];
-                self.forcedPreset = AVCaptureSessionPresetMedium;
-                if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:NO]) {
-                    started = [self sc_engine_tryStartRunning:@"video-中画质"];
-                }
-                self.forcedPreset = nil;
-            }
-        }
+    NSArray<NSString *> *allTiers = @[AVCaptureSessionPreset3840x2160,
+                                      AVCaptureSessionPreset1920x1080,
+                                      AVCaptureSessionPreset1280x720,
+                                      AVCaptureSessionPreset640x480];
+    NSInteger quality = [self sc_engine_cfgInt:@"videoQuality" def:0];
+    NSUInteger startIndex = quality == 3 ? 0 : (quality == 1 ? 2 : (quality == 2 ? 3 : 1));
+    NSMutableArray<NSString *> *tiers = [NSMutableArray array];
+    if (self.stickyTierPreset && self.stickyTierQuality == quality) {
+        [tiers addObject:self.stickyTierPreset];
     }
+    for (NSUInteger i = startIndex; i < allTiers.count; i++) {
+        if (![tiers containsObject:allTiers[i]]) [tiers addObject:allTiers[i]];
+    }
+    for (NSString *preset in tiers) {
+        for (NSInteger audioPass = 0; audioPass < 2 && !started; audioPass++) {
+            BOOL useAudio = recordAudio && audioPass == 0;
+            if (audioPass == 1 && !recordAudio) break;
+            self.forcedPreset = preset;
+            if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:useAudio] &&
+                [self sc_engine_tryStartOnce:0.35]) {
+                started = YES;
+                self.stickyTierPreset = preset;
+                self.stickyTierQuality = quality;
+                SCDiagNote(@"videoTier", [NSString stringWithFormat:@"%@%@",
+                                          [self sc_engine_tierNameForPreset:preset],
+                                          useAudio ? @"" : @"（无音频）"]);
+                break;
+            }
+            SCDiagNote(@"videoTierFail", [NSString stringWithFormat:@"%@%@",
+                                          [self sc_engine_tierNameForPreset:preset],
+                                          useAudio ? @"" : @"（无音频）"]);
+            [self sc_engine_teardownSession];
+        }
+        if (started) break;
+    }
+    self.forcedPreset = nil;
     if (!started) {
         [self sc_engine_teardownSession];
         [self sc_engine_broadcastState];

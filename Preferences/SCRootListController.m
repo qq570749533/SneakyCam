@@ -203,6 +203,12 @@
         BOOL hooks = [diag[@"volumeHooks"] boolValue];
         [text appendFormat:@"\n运行状态：%@\n", hooks ? @"正常（音量键已被接住）" : @"异常（音量键没接住，重启一次设备再试）"];
         [text appendFormat:@"已按键：加 %@ 次 / 减 %@ 次\n", diag[@"pressUp"] ?: @0, diag[@"pressDown"] ?: @0];
+        if (diag[@"videoTier"]) {
+            [text appendFormat:@"启用档位：%@\n", diag[@"videoTier"]];
+        }
+        if (diag[@"videoTierFail"]) {
+            [text appendFormat:@"上次降级：%@ 启动失败\n", diag[@"videoTierFail"]];
+        }
         if (diag[@"actualFormat"]) {
             [text appendFormat:@"实际录像：%@\n", diag[@"actualFormat"]];
         }
