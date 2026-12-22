@@ -56,7 +56,14 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     }
     out[@"videoQuality"] = @(qualityIndex);
 
-    NSInteger fps = [prefs[@"FrameRate"] isKindOfClass:[NSNumber class]] ? [prefs[@"FrameRate"] integerValue] : 60;
+    // 设置页把帧率存成字符串（"30"/"60"/"120"/"240"），老代码只认数字，导致一律回落成 60
+    id frameRate = prefs[@"FrameRate"];
+    NSInteger fps = 0;
+    if ([frameRate isKindOfClass:[NSNumber class]]) {
+        fps = [frameRate integerValue];
+    } else if ([frameRate isKindOfClass:[NSString class]]) {
+        fps = [(NSString *)frameRate integerValue];
+    }
     if (fps <= 0) fps = 60;
     out[@"videoFPS"] = @(fps);
 
