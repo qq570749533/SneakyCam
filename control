@@ -5,6 +5,8 @@ Maintainer: Huayuarc
 Author: Huayuarc,Spark
 Section: Tweaks
 Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
+Replaces: com.poq.sneakycam
+Conflicts: com.poq.sneakycam
 Architecture: iphoneos-arm64e
-Version: 2.1.1
+Version: 2.2.5-2
 icon: https://huayuarc.github.io/icon/SneakyCam.png

@@ -32,7 +32,7 @@ SneakyCam_RESOURCE_DIRS = Preferences/Resources
 
 SneakyCamCC_FILES = ControlCenter/SneakyCamCCModule.m ControlCenter/SneakyCamCCModuleViewController.m SCPaths.m
 SneakyCamCC_CFLAGS = -fobjc-arc
-SneakyCamCC_FRAMEWORKS = Foundation UIKit
+SneakyCamCC_FRAMEWORKS = Foundation UIKit AudioToolbox
 SneakyCamCC_PRIVATE_FRAMEWORKS = ControlCenterUIKit
 SneakyCamCC_INSTALL_PATH = /Library/ControlCenter/Bundles
 SneakyCamCC_RESOURCE_DIRS = ControlCenter/resources

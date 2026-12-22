@@ -12,7 +12,7 @@ iOS 15+ 息屏状态拍照 / 录像插件：关闭屏幕后仍可通过音量键
 
 1. **音量键触发**：双击音量上键开始/停止录像，双击音量下键拍照（可在面板关闭）。
 2. **后台相机保活**：`FigCaptureClientSessionMonitor` / `FigCaptureClientSessionMonitorClient` 钩子，SpringBoard 持有后台相机访问，息屏不中断采集。
-3. **控制中心模块**：`SneakyCamCC` 面板一键开关总开关，显示启用/关闭状态。
+3. **控制中心模块**：只占一个 1x1 磁贴（`SneakyCamCC`）。点按 = 开关总开关；长按展开 = 「拍照 / 录像」两颗动作卡 + 底部总开关胶囊。相机、录像不再各占独立模块。
 4. **偏好面板**：`SCRootListController` 提供摄像头、画质、帧率、麦克风、状态栏指示器偏移、单元格伪装等设置。
 
 ## Hook 落点
@@ -49,5 +49,10 @@ make package FINALPACKAGE=1
 上游 CC 模块与采集逻辑为既有实现；本仓库只做入仓适配与打包口径对齐。包内路径仅 `Library/...`，不写死 `/var/jb` 前缀；`clean-repack.sh` 负责摊平 jbroot 前缀、ad-hoc SHA256 重签并复位 CodeDirectory identifier。
 
 ## 变更记录
+
+- 2.2.5-2（CC 模块合并）：
+  - 总开关磁贴长按展开面板重做：改为「拍照」「录像」两颗动作卡（SF Symbol + 圆角卡），底部加一条总开关胶囊，展开态即可开关，不必退回折叠态。
+  - 动作走主插件原有 Darwin 通知 `com.spark.SneakyCam.takephoto` / `com.spark.SneakyCam.startstopvideo`；总开关关着时点动作会自动打开总开关（0.25s 后补发动作），不会再出现"点了没反应"。
+  - 移除上游两个独立 CC 模块（`SneakyCamCCPhoto.bundle` / `SneakyCamCCVideo.bundle`）与 `SneakyCamCCRegistration`，包内只保留一个 CC 模块；`control` 增加 `Replaces/Conflicts: com.poq.sneakycam`，装本包时由 dpkg 顺手卸掉上游同功能包，避免两套模块并存。
 
 - 入仓移植：固定 `arm64e` 单片；数据归档 xz（gzip 兜底）；dylib/bundle 重签复位本名；摊平 `var/jb` 前缀。
