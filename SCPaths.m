@@ -31,15 +31,36 @@ NSString *SCPreferencePath(void) {
 }
 
 void SCMigratePreferencesIfNeeded(void) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *current = SCPreferencePath();
-    [fm createDirectoryAtPath:[current stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
-    NSMutableArray *candidates = [NSMutableArray arrayWithObjects:@"/var/mobile/Library/Preferences/com.spark.SneakyCam.plist", @"/var/jb/var/mobile/Library/Preferences/com.spark.SneakyCam.plist", nil];
-    for (NSString *name in ([fm contentsOfDirectoryAtPath:SCAppGroups error:nil] ?: @[])) if ([name hasPrefix:@".jbroot-"]) [candidates addObject:[[SCAppGroups stringByAppendingPathComponent:name] stringByAppendingPathComponent:@"var/mobile/Library/Preferences/com.spark.SneakyCam.plist"]];
-    NSString *latest = SCExists(current) ? current : nil; NSDate *latestDate = latest ? SCDate(latest) : NSDate.distantPast;
-    for (NSString *p in candidates) if (SCExists(p) && [SCDate(p) compare:latestDate] == NSOrderedDescending) { latest=p; latestDate=SCDate(p); }
-    if (latest && ![latest isEqualToString:current]) { [fm removeItemAtPath:current error:nil]; [fm copyItemAtPath:latest toPath:current error:nil]; }
-    if (SCExists(current)) for (NSString *p in candidates) if (![p isEqualToString:current]) [fm removeItemAtPath:p error:nil];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *current = SCPreferencePath();
+        [fm createDirectoryAtPath:[current stringByDeletingLastPathComponent]
+      withIntermediateDirectories:YES attributes:nil error:nil];
+        // 当前文件已存在就不再搬运：以前每次读偏好都做一次「挑最新副本覆盖」，
+        // 旧副本 mtime 更新时会把刚写进去的设置整份顶掉（表现为设置莫名回默认）。
+        if (SCExists(current)) {
+            return;
+        }
+        NSMutableArray *candidates = [NSMutableArray arrayWithObjects:
+                                      @"/var/mobile/Library/Preferences/com.spark.SneakyCam.plist",
+                                      @"/var/jb/var/mobile/Library/Preferences/com.spark.SneakyCam.plist", nil];
+        for (NSString *name in ([fm contentsOfDirectoryAtPath:SCAppGroups error:nil] ?: @[])) {
+            if ([name hasPrefix:@".jbroot-"]) {
+                [candidates addObject:[[SCAppGroups stringByAppendingPathComponent:name]
+                    stringByAppendingPathComponent:@"var/mobile/Library/Preferences/com.spark.SneakyCam.plist"]];
+            }
+        }
+        NSString *latest = nil; NSDate *latestDate = NSDate.distantPast;
+        for (NSString *p in candidates) {
+            if (SCExists(p) && [SCDate(p) compare:latestDate] == NSOrderedDescending) {
+                latest = p; latestDate = SCDate(p);
+            }
+        }
+        if (latest) {
+            [fm copyItemAtPath:latest toPath:current error:nil];
+        }
+    });
 }
 
 NSDictionary *SCReadPreferences(void) { SCMigratePreferencesIfNeeded(); return [NSDictionary dictionaryWithContentsOfFile:SCPreferencePath()] ?: @{}; }

@@ -164,15 +164,17 @@
     NSDictionary *prefs = SCReadPreferences();
     NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
 
-    NSString *qualityRaw = prefs[@"VideoQuality"] ?: @"1080p";
+    #define SC_PREF_BOOL(k, d) ([prefs[k] isKindOfClass:[NSNumber class]] ? [prefs[k] boolValue] : (d))
+    NSString *qualityRaw = [prefs[@"VideoQuality"] isKindOfClass:[NSString class]]
+        ? prefs[@"VideoQuality"] : @"AVCaptureSessionPreset3840x2160";
     NSString *qualityName = @"1080p";
     if ([qualityRaw containsString:@"3840x2160"]) qualityName = @"4K";
     else if ([qualityRaw containsString:@"1280x720"]) qualityName = @"720p";
     else if ([qualityRaw containsString:@"640x480"] || [qualityRaw containsString:@"352x288"]) qualityName = @"480p";
 
-    BOOL volumeOn = prefs[@"UseVolumeButtons"] ? [prefs[@"UseVolumeButtons"] boolValue] : YES;
-    NSString *fps = [NSString stringWithFormat:@"%@", prefs[@"FrameRate"] ?: @"60"];
-    BOOL saveToCamera = [prefs[@"SaveToRoot"] boolValue];
+    BOOL volumeOn = SC_PREF_BOOL(@"UseVolumeButtons", YES);
+    NSString *fps = [NSString stringWithFormat:@"%@", prefs[@"FrameRate"] ?: @"240"];
+    BOOL saveToCamera = SC_PREF_BOOL(@"SaveToRoot", NO);
 
     // 音量键动作说成人话
     NSDictionary *actionNames = @{@"photo": @"拍照", @"video": @"录像", @"switch": @"切换摄像头",
@@ -183,10 +185,10 @@
     NSString *downLong = actionNames[prefs[@"VolumeDownLongAction"] ?: @"switch"] ?: @"切换摄像头";
 
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"主开关：%@\n", [prefs[@"Enabled"] boolValue] ? @"已开启（音量键与控制中心都能用）" : @"已关闭（所有操作都不会执行）"];
+    [text appendFormat:@"主开关：%@\n", SC_PREF_BOOL(@"Enabled", NO) ? @"已开启（音量键与控制中心都能用）" : @"已关闭（所有操作都不会执行）"];
     [text appendFormat:@"拍照：%@　录像：%@\n",
-        [prefs[@"PhotoEnabled"] boolValue] ? @"允许" : @"禁止",
-        [prefs[@"VideoEnabled"] boolValue] ? @"允许" : @"禁止"];
+        SC_PREF_BOOL(@"PhotoEnabled", YES) ? @"允许" : @"禁止",
+        SC_PREF_BOOL(@"VideoEnabled", YES) ? @"允许" : @"禁止"];
     [text appendFormat:@"画质：%@　帧率：%@ 帧\n", qualityName, fps];
     [text appendFormat:@"保存位置：%@\n", saveToCamera ? @"自建的 Camera 文件夹" : @"系统相册"];
 

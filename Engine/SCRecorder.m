@@ -1323,8 +1323,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         [session startRunning];
     }
     if (!session.isRunning) {
+        // daemon 侧偶尔还在恢复（比如刚从锁屏/被抢占回来），降一档画质再试一次，
+        // 保证这时候按快门也能出图，而不是直接报失败。
+        @try {
+            if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
+                session.sessionPreset = AVCaptureSessionPreset1280x720;
+            }
+        } @catch (NSException *exception) {
+        }
+        usleep(400 * 1000);
+        [session startRunning];
+    }
+    if (!session.isRunning) {
         SCDiagNote(@"photoFail",
-                   [NSString stringWithFormat:@"session 启动失败 inputs=%lu outputs=%lu",
+                   [NSString stringWithFormat:@"session 启动失败 inputs=%lu outputs=%lu（采集服务被打断，重启一次用户空间后恢复）",
                     (unsigned long)session.inputs.count, (unsigned long)session.outputs.count]);
         [self sc_engine_cleanupPhotoSession];
         return;
