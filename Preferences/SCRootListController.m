@@ -6,13 +6,97 @@
 #import <objc/runtime.h>
 
 @interface SCRootListController : PSListController <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+@property (nonatomic, strong) NSTimer *scRecentTimer;
 @end
 
 @implementation SCRootListController
 
 - (NSArray *)specifiers { if(!_specifiers)_specifiers=[self loadSpecifiersFromPlistName:@"Root" target:self]; return _specifiers; }
 
-- (id)readPreferenceValue:(PSSpecifier *)s { id v=SCReadPreferences()[s.properties[@"key"]]; return v ?: s.properties[@"default"]; }
+- (id)readPreferenceValue:(PSSpecifier *)s {
+    NSString *key = s.properties[@"key"];
+    if ([key isEqualToString:@"CompatStatus"] || [key isEqualToString:@"LastActionTime"] ||
+        [key isEqualToString:@"LastActionState"]) {
+        return [self sc_recentOperationValueForKey:key];
+    }
+    id v=SCReadPreferences()[key]; return v ?: s.properties[@"default"];
+}
+
+#pragma mark - 最近操作
+
+- (NSDictionary *)sc_diagDictionary {
+    return [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
+}
+
+- (NSString *)sc_recentOperationValueForKey:(NSString *)key {
+    NSDictionary *diag = [self sc_diagDictionary];
+    if ([key isEqualToString:@"CompatStatus"]) {
+        if (!diag) {
+            return @"等待 SpringBoard 加载";
+        }
+        return [diag[@"volumeHooks"] boolValue] ? @"正常（音量键已接管）" : @"等待 SpringBoard 加载";
+    }
+    if ([key isEqualToString:@"LastActionTime"]) {
+        id updated = diag[@"updatedAt"];
+        if (![updated isKindOfClass:[NSDate class]]) {
+            return @"尚无操作";
+        }
+        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"HH:mm:ss";
+        return [formatter stringFromDate:updated];
+    }
+    // 状态
+    if (!diag) {
+        return @"等待按键或控制中心操作";
+    }
+    NSString *last = diag[@"lastAction"];
+    NSString *text = @"等待按键或控制中心操作";
+    if ([last isEqualToString:@"photo"]) text = @"已触发拍照";
+    else if ([last isEqualToString:@"video"]) text = @"已触发录像开关";
+    else if ([last isEqualToString:@"switch"]) text = @"已切换摄像头";
+    else if ([last isEqualToString:@"lock-stop"]) text = @"锁屏已停止录像";
+    if ([diag[@"recording"] boolValue]) {
+        text = @"正在录像中";
+    }
+    if (diag[@"photoFail"]) {
+        text = [NSString stringWithFormat:@"拍照失败：%@", diag[@"photoFail"]];
+    } else if (diag[@"videoFail"]) {
+        text = [NSString stringWithFormat:@"录像失败：%@", diag[@"videoFail"]];
+    }
+    return text;
+}
+
+- (void)sc_refreshRecentOperation {
+    for (PSSpecifier *specifier in self.specifiers) {
+        NSString *key = specifier.properties[@"key"];
+        if ([key isEqualToString:@"CompatStatus"] || [key isEqualToString:@"LastActionTime"] ||
+            [key isEqualToString:@"LastActionState"]) {
+            @try {
+                id value = [self sc_recentOperationValueForKey:key];
+                [specifier setProperty:value forKey:@"value"];
+                [self reloadSpecifier:specifier animated:NO];
+            } @catch (NSException *exception) {
+            }
+        }
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self sc_refreshRecentOperation];
+    [self.scRecentTimer invalidate];
+    self.scRecentTimer = [NSTimer scheduledTimerWithTimeInterval:1.5
+                                                          target:self
+                                                        selector:@selector(sc_refreshRecentOperation)
+                                                        userInfo:nil
+                                                         repeats:YES];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.scRecentTimer invalidate];
+    self.scRecentTimer = nil;
+}
 
 - (void)setPreferenceValue:(id)v specifier:(PSSpecifier *)s {
     NSString *key=s.properties[@"key"];
