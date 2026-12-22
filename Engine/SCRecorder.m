@@ -98,6 +98,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (NSInteger)sc_engine_configuredFPS;
 - (CGSize)sc_engine_targetVideoSize;
 - (BOOL)sc_engine_format:(AVCaptureDeviceFormat *)format supportsFPS:(NSInteger)fps;
+- (NSInteger)sc_engine_maxFPSForFormat:(AVCaptureDeviceFormat *)format;
 - (AVCaptureDeviceFormat *)sc_engine_bestFormatForDevice:(AVCaptureDevice *)device;
 - (NSInteger)sc_engine_bestFPSForFormat:(AVCaptureDeviceFormat *)format preferred:(NSInteger)preferred;
 - (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device;
@@ -413,6 +414,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     return NO;
 }
 
+- (NSInteger)sc_engine_maxFPSForFormat:(AVCaptureDeviceFormat *)format {
+    NSInteger best = 0;
+    for (AVFrameRateRange *range in format.videoSupportedFrameRateRanges) {
+        double minSeconds = CMTimeGetSeconds(range.minFrameDuration);
+        if (minSeconds > 0) {
+            NSInteger fps = (NSInteger)llround(1.0 / minSeconds);
+            if (fps > best) {
+                best = fps;
+            }
+        }
+    }
+    return best;
+}
+
 - (AVCaptureDeviceFormat *)sc_engine_bestFormatForDevice:(AVCaptureDevice *)device {
     if (!device) {
         return nil;
@@ -424,6 +439,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     double targetArea = targetLongSide * targetShortSide;
 
     AVCaptureDeviceFormat *exactFormat = nil;
+    NSInteger exactFormatMaxFPS = 0;
     AVCaptureDeviceFormat *bestUnderTargetFormat = nil;
     double bestUnderTargetArea = -1;
     AVCaptureDeviceFormat *largestFormat = nil;
@@ -442,8 +458,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         if (exactSize && supportsFPS) {
             return format;
         }
-        if (!exactFormat && exactSize) {
-            exactFormat = format;
+        if (exactSize) {
+            NSInteger maxFPS = [self sc_engine_maxFPSForFormat:format];
+            if (!exactFormat || maxFPS > exactFormatMaxFPS) {
+                exactFormat = format;
+                exactFormatMaxFPS = maxFPS;
+            }
         }
         if (supportsFPS) {
             double area = longSide * shortSide;
