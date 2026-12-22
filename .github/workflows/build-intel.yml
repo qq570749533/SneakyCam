@@ -15,7 +15,7 @@ env:
 
 jobs:
   build:
-    name: Build (intel, 免 dpkg)
+    name: Build (intel, 免 brew)
     runs-on: macos-15-intel
     steps:
       - name: Checkout
@@ -49,20 +49,12 @@ jobs:
           cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
           ls -1 "$THEOS/sdks"
 
-      - name: Install ldid (only)
-        run: |
-          set -euo pipefail
-          if command -v ldid >/dev/null 2>&1; then
-            echo "ldid already present"; exit 0
-          fi
-          brew install ldid
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
-
       - name: Build Package
         run: |
           set -euo pipefail
-          make clean THEOS_PACKAGE_SCHEME=rootless
-          make all THEOS_PACKAGE_SCHEME=rootless
+          # 不装 ldid：直接让 theos 用系统 codesign 做 ad-hoc 签名
+          make clean THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make all THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
           sh scripts/pack-deb.sh
 
       - name: Upload Artifacts
