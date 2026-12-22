@@ -49,88 +49,74 @@
 
 - (void)showDiagnostics:(PSSpecifier *)specifier {
     NSDictionary *prefs = SCReadPreferences();
-    NSString *jailbreakRoot = SCCurrentJailbreakRoot();
-    if (jailbreakRoot.length == 0) jailbreakRoot = @"(未识别)";
+    NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SneakyCam.diag.plist"];
 
-    NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"总开关：%@\n", [prefs[@"Enabled"] boolValue] ? @"开" : @"关"];
-    [text appendFormat:@"拍照 / 录像：%@ / %@\n",
-        [prefs[@"PhotoEnabled"] boolValue] ? @"开" : @"关",
-        [prefs[@"VideoEnabled"] boolValue] ? @"开" : @"关"];
-    BOOL volumeOn = prefs[@"UseVolumeButtons"] ? [prefs[@"UseVolumeButtons"] boolValue] : YES;
-    [text appendFormat:@"音量键：%@\n", volumeOn ? @"启用" : @"禁用"];
-    [text appendFormat:@"音量加：短按 %@ / 长按 %@\n", prefs[@"VolumeUpAction"] ?: @"video", prefs[@"VolumeUpLongAction"] ?: @"switch"];
-    [text appendFormat:@"音量减：短按 %@ / 长按 %@\n", prefs[@"VolumeDownAction"] ?: @"photo", prefs[@"VolumeDownLongAction"] ?: @"off"];
     NSString *qualityRaw = prefs[@"VideoQuality"] ?: @"1080p";
     NSString *qualityName = qualityRaw;
     if ([qualityRaw containsString:@"3840x2160"]) qualityName = @"4K";
     else if ([qualityRaw containsString:@"1920x1080"]) qualityName = @"1080p";
     else if ([qualityRaw containsString:@"1280x720"]) qualityName = @"720p";
     else if ([qualityRaw containsString:@"640x480"]) qualityName = @"480p";
-    [text appendFormat:@"帧率 / 画质：%@ 帧 / %@\n", prefs[@"FrameRate"] ?: @"60", qualityName];
-    [text appendFormat:@"保存位置：%@\n", [prefs[@"SaveToRoot"] boolValue] ? @"/var/mobile/Media/Camera" : @"系统相册"];
-    [text appendFormat:@"\n越狱根：%@\n偏好文件：%@", jailbreakRoot, SCPreferencePath()];
 
-    // SpringBoard 侧运行态：hook 是否装上、按键事件有没有到达
-    NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SneakyCam.diag.plist"];
+    BOOL volumeOn = prefs[@"UseVolumeButtons"] ? [prefs[@"UseVolumeButtons"] boolValue] : YES;
+    NSString *log = [NSString stringWithContentsOfFile:@"/var/tmp/SneakyCam.support.log"
+                                              encoding:NSUTF8StringEncoding
+                                                 error:nil];
+    if (log.length == 0) {
+        log = [NSString stringWithContentsOfFile:@"/var/mobile/Library/SneakyCam.support.log"
+                                        encoding:NSUTF8StringEncoding
+                                           error:nil];
+    }
+
+    NSArray *events = [diag[@"log"] isKindOfClass:[NSArray class]] ? diag[@"log"] : @[];
+    NSString *lastEvent = @"";
+    if (events.count > 0) {
+        NSString *raw = events.lastObject;
+        if ([raw isKindOfClass:[NSString class]]) {
+            // 只保留时间 + 事件名，去掉后面的长描述
+            NSArray *parts = [raw componentsSeparatedByString:@" "];
+            NSMutableArray *kept = [NSMutableArray array];
+            for (NSUInteger index = 0; index < parts.count && index < 3; index++) {
+                NSString *part = parts[index];
+                if (index == 2 && [part containsString:@"="]) {
+                    part = [part componentsSeparatedByString:@"="].firstObject;
+                }
+                if (part.length > 0) [kept addObject:part];
+            }
+            lastEvent = [kept componentsJoinedByString:@" "];
+        }
+    }
+
+    NSMutableString *text = [NSMutableString string];
+    [text appendFormat:@"总开关 %@ · 拍照 %@ · 录像 %@ · 音量键 %@\n",
+        [prefs[@"Enabled"] boolValue] ? @"开" : @"关",
+        [prefs[@"PhotoEnabled"] boolValue] ? @"开" : @"关",
+        [prefs[@"VideoEnabled"] boolValue] ? @"开" : @"关",
+        volumeOn ? @"启用" : @"禁用"];
+    [text appendFormat:@"加 %@/%@ · 减 %@/%@\n",
+        prefs[@"VolumeUpAction"] ?: @"photo", prefs[@"VolumeUpLongAction"] ?: @"off",
+        prefs[@"VolumeDownAction"] ?: @"video", prefs[@"VolumeDownLongAction"] ?: @"switch"];
+    [text appendFormat:@"%@ 帧 / %@ · 存%@",
+        prefs[@"FrameRate"] ?: @"60", qualityName,
+        [prefs[@"SaveToRoot"] boolValue] ? @"/var/mobile/Media/Camera" : @"相册"];
+
     if (diag) {
-        [text appendFormat:@"\n\n[SpringBoard] 阶段 %@ / pid %@\n音量 hook：%@ 指示 hook：%@ 指示点：%@\n收到按键：加 %@ 次 / 减 %@ 次\n触发映射：录像 %@ / 拍照 %@ / 切换 %@",
-            diag[@"stage"] ?: @"?", diag[@"pid"] ?: @"?",
+        [text appendFormat:@"\n\n音量 hook %@ · 按键 加%@/减%@\n映射 录%@ · 拍%@ · 切%@\n最近 %@",
             [diag[@"volumeHooks"] boolValue] ? @"已装" : @"未装",
-            [diag[@"indicatorHook"] boolValue] ? @"已装" : @"未装",
-            [diag[@"statusDot"] boolValue] ? @"已装" : @"未装",
             diag[@"pressUp"] ?: @0, diag[@"pressDown"] ?: @0,
-            diag[@"videoTrigger"] ?: @"?", diag[@"photoTrigger"] ?: @"?", diag[@"switchTrigger"] ?: @"?"];
-        // 其余运行态键（TCC 原始状态、最近动作、采集失败原因）原样列出，便于定位
-        NSArray *known = @[@"stage", @"pid", @"enter", @"enabled", @"volumeHooks", @"indicatorHook",
-                           @"statusDot", @"pressUp", @"pressDown", @"videoTrigger", @"photoTrigger",
-                           @"switchTrigger"];
-        NSMutableArray *extras = [NSMutableArray array];
-        for (NSString *key in [diag.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-            if ([known containsObject:key]) continue;
-            [extras addObject:[NSString stringWithFormat:@"%@：%@", key, diag[key]]];
+            diag[@"videoTrigger"] ?: @"?", diag[@"photoTrigger"] ?: @"?", diag[@"switchTrigger"] ?: @"?",
+            lastEvent.length > 0 ? lastEvent : @"无"];
+        if (diag[@"photoFail"]) {
+            [text appendFormat:@"\n拍照失败 %@", diag[@"photoFail"]];
         }
-        NSArray *log = [diag[@"log"] isKindOfClass:[NSArray class]] ? diag[@"log"] : nil;
-        if (log.count > 0) {
-            NSUInteger start = log.count > 12 ? log.count - 12 : 0;
-            [extras addObject:@"— 事件流水 —"];
-            for (NSUInteger index = start; index < log.count; index++) {
-                [extras addObject:[NSString stringWithFormat:@"%@", log[index]]];
-            }
-        }
-        if (extras.count > 0) {
-            [text appendFormat:@"\n\n%@", [extras componentsJoinedByString:@"\n"]];
-        }
-
-        NSString *supportLog = [NSString stringWithContentsOfFile:@"/var/tmp/SneakyCam.support.log"
-                                                        encoding:NSUTF8StringEncoding
-                                                           error:nil];
-        if (supportLog.length == 0) {
-            supportLog = [NSString stringWithContentsOfFile:@"/var/mobile/Library/SneakyCam.support.log"
-                                                   encoding:NSUTF8StringEncoding
-                                                      error:nil];
-        }
-        if (supportLog.length > 0) {
-            NSArray *lines = [supportLog componentsSeparatedByString:@"\n"];
-            NSUInteger start = lines.count > 8 ? lines.count - 8 : 0;
-            NSMutableArray *tail = [NSMutableArray array];
-            for (NSUInteger index = start; index < lines.count; index++) {
-                NSString *line = lines[index];
-                if (line.length > 0) [tail addObject:line];
-            }
-            [text appendFormat:@"\n\n[采集进程注入]\n%@", [tail componentsJoinedByString:@"\n"]];
-        } else {
-            [text appendString:@"\n\n[采集进程注入] 无记录（SneakySupport 没进 cameracaptured/mediaserverd）"];
-        }
-        BOOL interrupted = [supportLog containsString:@"cameracaptured"] ||
-            [[diag[@"sessionEvent"] description] containsString:@"WasInterrupted"];
-        if (interrupted) {
-            [text appendString:@"\n\n提示：出现过采集被系统打断（后台使用相机）。"
-                               @"如拍照录像无反应，先完整重启一次设备让采集服务重新加载。"];
+        if (diag[@"videoFail"]) {
+            [text appendFormat:@"\n录像失败 %@", diag[@"videoFail"]];
         }
     } else {
-        [text appendString:@"\n\n[SpringBoard] 未找到运行态诊断文件（主插件可能没加载）"];
+        [text appendString:@"\n\n主插件未加载（无运行态诊断）"];
     }
+
+    [text appendFormat:@"\n\n采集服务 %@", [log containsString:@"cameracaptured"] ? @"已注入" : @"未注入（需完整重启一次设备）"];
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"诊断信息"
                                                                    message:text
