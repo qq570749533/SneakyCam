@@ -52,6 +52,7 @@ static NSInteger SCDiagPressUp, SCDiagPressDown;
 static NSString *SCDiagLastAction;
 static BOOL SCDiagInstalled, SCDiagIndicatorInstalled, SCDiagDotInstalled;
 
+// 常驻键值：每次写盘都整体重建 plist，所以这些必须单独留着，不能写完就清
 static NSMutableDictionary<NSString *, NSString *> *SCDiagNotes(void) {
     static NSMutableDictionary<NSString *, NSString *> *notes;
     static dispatch_once_t onceToken;
@@ -61,13 +62,52 @@ static NSMutableDictionary<NSString *, NSString *> *SCDiagNotes(void) {
     return notes;
 }
 
+// 事件流水：按键 → 手势 → 采集结果，按时间顺序最多留 24 条
+static NSMutableArray<NSString *> *SCDiagLog(void) {
+    static NSMutableArray<NSString *> *log;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        log = [NSMutableArray array];
+    });
+    return log;
+}
+
+static NSString * const SCDiagLogPath = @"/var/mobile/Library/SneakyCam.log";
+
+static void SCAppendLogLine(NSString *line) {
+    NSMutableArray<NSString *> *log = SCDiagLog();
+    @synchronized (log) {
+        [log addObject:line];
+        while (log.count > 24) {
+            [log removeObjectAtIndex:0];
+        }
+    }
+    @try {
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:SCDiagLogPath];
+        if (!handle) {
+            [[NSFileManager defaultManager] createFileAtPath:SCDiagLogPath contents:nil attributes:nil];
+            handle = [NSFileHandle fileHandleForWritingAtPath:SCDiagLogPath];
+            chmod(SCDiagLogPath.fileSystemRepresentation, 0666);
+        }
+        [handle seekToEndOfFile];
+        [handle writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+        [handle closeFile];
+    } @catch (NSException *exception) {
+    }
+}
+
 extern "C" void SCDiagNote(NSString *key, NSString *value) {
     if (!key) {
         return;
     }
+    NSString *text = value ?: @"";
     @synchronized (SCDiagNotes()) {
-        SCDiagNotes()[key] = value ?: @"";
+        SCDiagNotes()[key] = text;
     }
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"HH:mm:ss";
+    SCAppendLogLine([NSString stringWithFormat:@"%@ %@=%@",
+                     [formatter stringFromDate:[NSDate date]], key, text]);
     SCWriteDiagnostics(@"note");
 }
 
@@ -92,7 +132,9 @@ static void SCWriteDiagnostics(NSString *stage) {
         info[@"recording"] = @([[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording]);
         @synchronized (SCDiagNotes()) {
             [info addEntriesFromDictionary:SCDiagNotes()];
-            [SCDiagNotes() removeAllObjects];
+        }
+        @synchronized (SCDiagLog()) {
+            info[@"log"] = [SCDiagLog() copy];
         }
         [info writeToFile:SCDiagPath atomically:YES];
         chmod(SCDiagPath.fileSystemRepresentation, 0666);

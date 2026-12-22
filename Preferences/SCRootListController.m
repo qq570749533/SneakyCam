@@ -84,8 +84,32 @@
             if ([known containsObject:key]) continue;
             [extras addObject:[NSString stringWithFormat:@"%@：%@", key, diag[key]]];
         }
+        NSArray *log = [diag[@"log"] isKindOfClass:[NSArray class]] ? diag[@"log"] : nil;
+        if (log.count > 0) {
+            NSUInteger start = log.count > 12 ? log.count - 12 : 0;
+            [extras addObject:@"— 事件流水 —"];
+            for (NSUInteger index = start; index < log.count; index++) {
+                [extras addObject:[NSString stringWithFormat:@"%@", log[index]]];
+            }
+        }
         if (extras.count > 0) {
             [text appendFormat:@"\n\n%@", [extras componentsJoinedByString:@"\n"]];
+        }
+
+        NSString *supportLog = [NSString stringWithContentsOfFile:@"/var/mobile/Library/SneakyCam.support.log"
+                                                        encoding:NSUTF8StringEncoding
+                                                           error:nil];
+        if (supportLog.length > 0) {
+            NSArray *lines = [supportLog componentsSeparatedByString:@"\n"];
+            NSUInteger start = lines.count > 8 ? lines.count - 8 : 0;
+            NSMutableArray *tail = [NSMutableArray array];
+            for (NSUInteger index = start; index < lines.count; index++) {
+                NSString *line = lines[index];
+                if (line.length > 0) [tail addObject:line];
+            }
+            [text appendFormat:@"\n\n[采集进程注入]\n%@", [tail componentsJoinedByString:@"\n"]];
+        } else {
+            [text appendString:@"\n\n[采集进程注入] 无记录（SneakySupport 没进 cameracaptured/mediaserverd）"];
         }
     } else {
         [text appendString:@"\n\n[SpringBoard] 未找到运行态诊断文件（主插件可能没加载）"];
