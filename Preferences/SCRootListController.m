@@ -57,7 +57,8 @@
     [text appendFormat:@"拍照 / 录像：%@ / %@\n",
         [prefs[@"PhotoEnabled"] boolValue] ? @"开" : @"关",
         [prefs[@"VideoEnabled"] boolValue] ? @"开" : @"关"];
-    [text appendFormat:@"音量键：%@\n", [prefs[@"UseVolumeButtons"] boolValue] ? @"启用" : @"禁用"];
+    BOOL volumeOn = prefs[@"UseVolumeButtons"] ? [prefs[@"UseVolumeButtons"] boolValue] : YES;
+    [text appendFormat:@"音量键：%@\n", volumeOn ? @"启用" : @"禁用"];
     [text appendFormat:@"音量加：短按 %@ / 长按 %@\n", prefs[@"VolumeUpAction"] ?: @"video", prefs[@"VolumeUpLongAction"] ?: @"switch"];
     [text appendFormat:@"音量减：短按 %@ / 长按 %@\n", prefs[@"VolumeDownAction"] ?: @"photo", prefs[@"VolumeDownLongAction"] ?: @"off"];
     [text appendFormat:@"帧率 / 画质：%@ / %@\n", prefs[@"FrameRate"] ?: @"60", prefs[@"VideoQuality"] ?: @"1080p"];
@@ -74,6 +75,18 @@
             [diag[@"statusDot"] boolValue] ? @"已装" : @"未装",
             diag[@"pressUp"] ?: @0, diag[@"pressDown"] ?: @0,
             diag[@"videoTrigger"] ?: @"?", diag[@"photoTrigger"] ?: @"?", diag[@"switchTrigger"] ?: @"?"];
+        // 其余运行态键（TCC 原始状态、最近动作、采集失败原因）原样列出，便于定位
+        NSArray *known = @[@"stage", @"pid", @"enter", @"enabled", @"volumeHooks", @"indicatorHook",
+                           @"statusDot", @"pressUp", @"pressDown", @"videoTrigger", @"photoTrigger",
+                           @"switchTrigger"];
+        NSMutableArray *extras = [NSMutableArray array];
+        for (NSString *key in [diag.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            if ([known containsObject:key]) continue;
+            [extras addObject:[NSString stringWithFormat:@"%@：%@", key, diag[key]]];
+        }
+        if (extras.count > 0) {
+            [text appendFormat:@"\n\n%@", [extras componentsJoinedByString:@"\n"]];
+        }
     } else {
         [text appendString:@"\n\n[SpringBoard] 未找到运行态诊断文件（主插件可能没加载）"];
     }

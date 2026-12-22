@@ -1209,6 +1209,18 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         SCDiagNote(@"photoFail", @"拍照开关已关");
         return;
     }
+    // 上一次拍照/录像异常中断会留下 session 或 photoOutput，之后所有按键都会静默失效；
+    // 只要当前没在录制，就先把残留会话清掉再继续。
+    if (!self.sc_engine_isVideoRecording && !self.videoFinalizing &&
+        (self.session || self.photoOutput)) {
+        SCDiagNote(@"photoRecover", @"清理残留会话后重试");
+        if (self.photoOutput) {
+            [self sc_engine_cleanupPhotoSession];
+        }
+        if (self.session) {
+            [self sc_engine_teardownSession];
+        }
+    }
     if (self.sc_engine_isVideoRecording || self.videoFinalizing || self.session ||
         self.photoOutput) {
         SCDiagNote(@"photoFail", @"会话被占用（录像中或上一次未收尾）");
@@ -1309,6 +1321,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 SCEngineFixOwnership(photoURL.path);
                 savedURL = photoURL;
             }
+        }
+        if (savedURL) {
+            SCDiagNote(@"photoSaved", savedURL.lastPathComponent);
+        } else {
+            SCDiagNote(@"photoSaveFail",
+                       error.localizedDescription ?: @"照片数据为空或写盘失败");
         }
         [self sc_engine_cleanupPhotoSession];
         if (savedURL && [self sc_engine_cfgBool:@"saveToPhotos" def:NO]) {

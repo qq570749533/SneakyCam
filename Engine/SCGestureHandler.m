@@ -1,4 +1,6 @@
 #import "SCGestureHandler.h"
+
+extern void SCDiagNote(NSString *key, NSString *value);
 #import "SCConfig.h"
 #import "SCKeyState.h"
 #import "SCRecorder.h"
@@ -157,6 +159,7 @@ static double SCEngineNow(void) {
 
 - (void)sc_engine_firePhoto {
     if (![[SCEngineConfig sc_engine_shared] sc_engine_isEnabled]) {
+        SCDiagNote(@"skip", @"photo:引擎 enabled 读到关");
         return;
     }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -167,6 +170,7 @@ static double SCEngineNow(void) {
 
 - (void)sc_engine_fireGesture:(NSString *)gesture keyName:(NSString *)keyName {
     NSString *trigger = [NSString stringWithFormat:@"%@-%@", gesture, keyName];
+    SCDiagNote(@"gesture", trigger);
     if ([[self sc_engine_videoTrigger] isEqualToString:@"none"] ||
         [[self sc_engine_cameraSwitchTrigger] isEqualToString:@"none"] ||
         [[self sc_engine_photoTrigger] isEqualToString:@"none"]) {
