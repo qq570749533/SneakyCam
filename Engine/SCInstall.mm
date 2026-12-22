@@ -46,6 +46,7 @@ static BOOL SCIsSpringBoardProcess(void) {
 #pragma mark - 诊断
 
 static NSString * const SCDiagPath = @"/var/mobile/Library/SneakyCam.diag.plist";
+static NSString * const SCDiagPathAlt = @"/var/tmp/SneakyCam.diag.plist";
 static void SCWriteDiagnostics(NSString *stage);
 static BOOL SCVolumeHooksInstalled;
 static NSInteger SCDiagPressUp, SCDiagPressDown;
@@ -136,8 +137,14 @@ static void SCWriteDiagnostics(NSString *stage) {
         @synchronized (SCDiagLog()) {
             info[@"log"] = [SCDiagLog() copy];
         }
-        [info writeToFile:SCDiagPath atomically:YES];
-        chmod(SCDiagPath.fileSystemRepresentation, 0666);
+        BOOL wrote = [info writeToFile:SCDiagPath atomically:YES];
+        if (wrote) {
+            chmod(SCDiagPath.fileSystemRepresentation, 0666);
+        }
+        // 兜底位置：/var/mobile/Library 在部分 roothide 环境写不进去时，面板改读这里
+        if ([info writeToFile:SCDiagPathAlt atomically:YES]) {
+            chmod(SCDiagPathAlt.fileSystemRepresentation, 0666);
+        }
     } @catch (NSException *exception) {
     }
 }
@@ -549,10 +556,8 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         } @catch (NSException *exception) {
         }
 
-        @try {
-            [[SCEngineIndicatorHook sc_engine_shared] sc_engine_install];
-        } @catch (NSException *exception) {
-        }
+        // 系统状态栏绿点控制在实际系统上无效，已停用，避免无谓 hook
+
 
         @try {
             [[SCStatusDot sc_dot_shared] sc_dot_install];
@@ -570,6 +575,8 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 __attribute__((constructor))
 static void SCInstallConstructor(void) {
     @autoreleasepool {
+        // 一加载就先落一份诊断，能区分「dylib 没加载」和「加载了但初始化失败」
+        SCWriteDiagnostics(@"ctor");
         int64_t delay = SCIsSpringBoardProcess() ? 8000000000LL : 1000000000LL;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay),
                        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),

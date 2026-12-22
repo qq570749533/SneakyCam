@@ -36,7 +36,7 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"videoStabilization"] = @(SC_BOOL(@"VideoStabilizationEnabled", NO));
     out[@"keepLockScreenRecording"] = @(SC_BOOL(@"LockScreenKeepRecording", YES));
     // 系统自带传感器绿点：由「状态栏指示」控制，去掉这条就是完全隐身
-    out[@"showPrivacyIndicator"] = @(SC_BOOL(@"StatusBarIndicators", YES));
+    out[@"showPrivacyIndicator"] = @(SC_BOOL(@"StatusBarIndicators", NO));
     out[@"disableIfPlayback"] = @(SC_BOOL(@"DisableIfPlayback", NO));
 
     // 存相册还是存 Camera 文件夹：UI 用 SaveToRoot，引擎用 saveToPhotos，语义相反

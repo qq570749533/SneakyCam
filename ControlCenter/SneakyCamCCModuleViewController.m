@@ -264,7 +264,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
         : [UIColor colorWithWhite:1.0 alpha:0.14];
     _masterGlyph.tintColor = enabled ? [UIColor colorWithWhite:0.10 alpha:1.0]
                                      : [UIColor colorWithWhite:1.0 alpha:0.70];
-    _masterLabel.text = enabled ? @"总开关 已开" : @"总开关 已关";
+    _masterLabel.text = @"总开关";
     _masterLabel.textColor = enabled ? [UIColor colorWithWhite:0.10 alpha:1.0]
                                      : [UIColor colorWithWhite:1.0 alpha:0.70];
 }

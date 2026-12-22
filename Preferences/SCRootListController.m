@@ -50,6 +50,9 @@
 - (void)showDiagnostics:(PSSpecifier *)specifier {
     NSDictionary *prefs = SCReadPreferences();
     NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SneakyCam.diag.plist"];
+    if (!diag) {
+        diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
+    }
 
     NSString *qualityRaw = prefs[@"VideoQuality"] ?: @"1080p";
     NSString *qualityName = qualityRaw;
@@ -113,10 +116,10 @@
             [text appendFormat:@"\n录像失败 %@", diag[@"videoFail"]];
         }
     } else {
-        [text appendString:@"\n\n主插件未加载（无运行态诊断）"];
+        [text appendString:@"\n\n主插件未在 SpringBoard 加载（无运行态诊断），可重启一次设备再看"];
     }
 
-    [text appendFormat:@"\n\n采集服务 %@", [log containsString:@"cameracaptured"] ? @"已注入" : @"未注入（需完整重启一次设备）"];
+
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"诊断信息"
                                                                    message:text
