@@ -11,6 +11,8 @@
 #import "SCGestureHandler.h"
 #import "SCIndicatorHook.h"
 #import "SCStatusDot.h"
+#import "SCCameraAuth.h"
+#import <AVFoundation/AVFoundation.h>
 #import "SCRecorder.h"
 
 #pragma mark - 进程识别
@@ -44,9 +46,30 @@ static BOOL SCIsSpringBoardProcess(void) {
 #pragma mark - 诊断
 
 static NSString * const SCDiagPath = @"/var/mobile/Library/SneakyCam.diag.plist";
+static void SCWriteDiagnostics(NSString *stage);
 static BOOL SCVolumeHooksInstalled;
 static NSInteger SCDiagPressUp, SCDiagPressDown;
+static NSString *SCDiagLastAction;
 static BOOL SCDiagInstalled, SCDiagIndicatorInstalled, SCDiagDotInstalled;
+
+static NSMutableDictionary<NSString *, NSString *> *SCDiagNotes(void) {
+    static NSMutableDictionary<NSString *, NSString *> *notes;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        notes = [NSMutableDictionary dictionary];
+    });
+    return notes;
+}
+
+extern "C" void SCDiagNote(NSString *key, NSString *value) {
+    if (!key) {
+        return;
+    }
+    @synchronized (SCDiagNotes()) {
+        SCDiagNotes()[key] = value ?: @"";
+    }
+    SCWriteDiagnostics(@"note");
+}
 
 static void SCWriteDiagnostics(NSString *stage) {
     @try {
@@ -65,6 +88,12 @@ static void SCWriteDiagnostics(NSString *stage) {
         info[@"videoTrigger"] = [config sc_engine_stringForKey:@"videoTrigger" defaultValue:@"?"] ?: @"?";
         info[@"photoTrigger"] = [config sc_engine_stringForKey:@"photoTrigger" defaultValue:@"?"] ?: @"?";
         info[@"switchTrigger"] = [config sc_engine_stringForKey:@"cameraSwitchTrigger" defaultValue:@"?"] ?: @"?";
+        info[@"lastAction"] = SCDiagLastAction ?: @"-";
+        info[@"recording"] = @([[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording]);
+        @synchronized (SCDiagNotes()) {
+            [info addEntriesFromDictionary:SCDiagNotes()];
+            [SCDiagNotes() removeAllObjects];
+        }
         [info writeToFile:SCDiagPath atomically:YES];
         chmod(SCDiagPath.fileSystemRepresentation, 0666);
     } @catch (NSException *exception) {
@@ -111,21 +140,27 @@ static BOOL SCEngineActionsAllowed(void) {
 static void SCInstallVolumeHooks(void);
 
 static void SCFirePhoto(void) {
+    SCDiagLastAction = @"photo";
     if (!SCEngineActionsAllowed()) {
+        SCDiagNote(@"skip", @"photo:总开关关或正在播放");
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_capturePhoto];
 }
 
 static void SCFireVideo(void) {
+    SCDiagLastAction = @"video";
     if (!SCEngineActionsAllowed()) {
+        SCDiagNote(@"skip", @"video:总开关关或正在播放");
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_toggleVideo];
 }
 
 static void SCFireSwitchCamera(void) {
+    SCDiagLastAction = @"switch";
     if (!SCEngineActionsAllowed()) {
+        SCDiagNote(@"skip", @"switch:总开关关或正在播放");
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_switchCamera];
@@ -458,6 +493,17 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         @try {
             SCInstallVolumeHooks();
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            AVAuthorizationStatus realCamera =
+                [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+            AVAuthorizationStatus realMic =
+                [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            SCDiagNote(@"tccBefore", [NSString stringWithFormat:@"camera=%ld mic=%ld",
+                                      (long)realCamera, (long)realMic]);
+            [[SCCameraAuth class] sc_auth_install];
         } @catch (NSException *exception) {
         }
 

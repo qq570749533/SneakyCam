@@ -1,4 +1,6 @@
 #import "SCRecorder.h"
+
+extern void SCDiagNote(NSString *key, NSString *value);
 #import "SCConfig.h"
 #import "SCCompat.h"
 
@@ -1204,13 +1206,16 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
 - (void)sc_engine_innerCapturePhoto {
     if (![self sc_engine_cfgBool:@"photoEnabled" def:YES]) {
+        SCDiagNote(@"photoFail", @"拍照开关已关");
         return;
     }
     if (self.sc_engine_isVideoRecording || self.videoFinalizing || self.session ||
         self.photoOutput) {
+        SCDiagNote(@"photoFail", @"会话被占用（录像中或上一次未收尾）");
         return;
     }
     if (![self sc_engine_ensureVideoPermission]) {
+        SCDiagNote(@"photoFail", @"相机权限被拒");
         return;
     }
     NSInteger cameraPosition = [self sc_engine_cfgInt:@"cameraPosition" def:0];
@@ -1219,22 +1224,26 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     BOOL ultraWide = [self sc_engine_cfgBool:@"ultraWide" def:NO];
     AVCaptureDevice *device = [self sc_engine_videoDeviceForPosition:position ultraWide:ultraWide];
     if (!device) {
+        SCDiagNote(@"photoFail", @"拿不到摄像头设备（TCC 或摄像头被占用）");
         return;
     }
     NSError *error = nil;
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
     if (!input || error) {
+        SCDiagNote(@"photoFail", [NSString stringWithFormat:@"创建输入失败 %@", error.localizedDescription ?: @"?"]);
         return;
     }
 
     AVCaptureSession *session = [[AVCaptureSession alloc] init];
     session.sessionPreset = AVCaptureSessionPresetPhoto;
     if (![session canAddInput:input]) {
+        SCDiagNote(@"photoFail", @"会话不接受输入");
         return;
     }
     [session addInput:input];
     AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
     if (![session canAddOutput:photoOutput]) {
+        SCDiagNote(@"photoFail", @"会话不接受照片输出");
         return;
     }
     [session addOutput:photoOutput];
@@ -1250,6 +1259,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCEngineCompatPrewriteState();
     [session startRunning];
     if (!session.isRunning) {
+        SCDiagNote(@"photoFail", @"session 启动失败（授权/资源被占）");
         [self sc_engine_cleanupPhotoSession];
         return;
     }
@@ -1280,6 +1290,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     }
     [photoOutput capturePhotoWithSettings:settings delegate:self];
+    SCDiagNote(@"photoFire", @"已发起拍照");
     [self sc_engine_fireHapticForEvent:@"photo"];
 }
 
@@ -1349,11 +1360,13 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     BOOL recordVideo = [self sc_engine_cfgBool:@"recordVideo" def:YES];
     BOOL recordAudio = NO;
     if (!recordVideo || ![self sc_engine_ensureVideoPermission]) {
+        SCDiagNote(@"videoFail", recordVideo ? @"相机权限被拒" : @"录像开关已关");
         [self sc_engine_broadcastState];
         return;
     }
     recordAudio = [self sc_engine_cfgBool:@"recordAudio" def:YES];
     if (recordAudio && ![self sc_engine_ensureAudioPermission]) {
+        SCDiagNote(@"videoFail", @"麦克风权限被拒");
         [self sc_engine_broadcastState];
         return;
     }
