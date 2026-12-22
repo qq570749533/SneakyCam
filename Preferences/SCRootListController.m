@@ -81,8 +81,34 @@
     }
 }
 
+// 选项精简成「最小 / 最大」两档后，旧的中档值折算到最接近的一档，避免菜单里没有勾选
+- (void)sc_migrateTrimmedChoices {
+    NSDictionary *prefs = SCReadPreferences();
+    BOOL changed = NO;
+    id quality = prefs[@"VideoQuality"];
+    if ([quality isKindOfClass:[NSString class]] &&
+        ![quality isEqualToString:@"AVCaptureSessionPreset640x480"] &&
+        ![quality isEqualToString:@"AVCaptureSessionPreset3840x2160"]) {
+        SCWritePreference(@"VideoQuality", @"AVCaptureSessionPreset3840x2160");
+        changed = YES;
+    }
+    id fps = prefs[@"FrameRate"];
+    if (fps) {
+        NSString *fpsText = [NSString stringWithFormat:@"%@", fps];
+        if (![fpsText isEqualToString:@"30"] && ![fpsText isEqualToString:@"240"]) {
+            SCWritePreference(@"FrameRate", @"30");
+            changed = YES;
+        }
+    }
+    if (changed) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFSTR("com.spark.SneakyCam"), NULL, NULL, true);
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self sc_migrateTrimmedChoices];
     [self sc_refreshRecentOperation];
     [self.scRecentTimer invalidate];
     self.scRecentTimer = [NSTimer scheduledTimerWithTimeInterval:1.5
