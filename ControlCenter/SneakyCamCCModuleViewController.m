@@ -48,7 +48,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     // 开启态：白底高亮（对齐系统 CC 打开态），关闭态：原来的半透明底
     _tileBackground = [UIView new];
     _tileBackground.userInteractionEnabled = NO;
-    _tileBackground.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    _tileBackground.backgroundColor = UIColor.clearColor;
     [self.view addSubview:_tileBackground];
 
     _button = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -150,8 +150,8 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 
     _button.frame = bounds;
     _tileBackground.frame = bounds;
-    _tileBackground.layer.cornerRadius = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds)) / 2.0;
-    _tileBackground.layer.cornerCurve = kCACornerCurveCircular;
+    _tileBackground.layer.cornerRadius = round(MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds)) * 0.235);
+    _tileBackground.layer.cornerCurve = kCACornerCurveContinuous;
     _tileBackground.hidden = !compact;
     _button.hidden = !compact;
     _photoButton.hidden = compact;
@@ -237,8 +237,10 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     _stateLabel.textColor = enabled ? [UIColor colorWithWhite:0.25 alpha:1.0]
                                     : [UIColor colorWithWhite:1.0 alpha:0.58];
     _stateLabel.text = enabled ? @"已启用" : @"已关闭";
-    _tileBackground.backgroundColor = enabled ? [UIColor colorWithWhite:0.96 alpha:1.0]
-                                              : [UIColor colorWithWhite:1.0 alpha:0.16];
+    // 原生开启态：暖白实底铺满整个磁贴；关闭态完全透明，露出系统底板
+    _tileBackground.backgroundColor = enabled
+        ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]
+        : UIColor.clearColor;
 
     _photoGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
     _videoGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
@@ -247,8 +249,9 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     _photoButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
     _videoButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
 
-    _masterButton.backgroundColor = enabled ? [UIColor colorWithWhite:0.96 alpha:1.0]
-                                            : [UIColor colorWithWhite:1.0 alpha:0.10];
+    _masterButton.backgroundColor = enabled
+        ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]
+        : [UIColor colorWithWhite:1.0 alpha:0.14];
     _masterGlyph.tintColor = enabled ? [UIColor colorWithWhite:0.10 alpha:1.0]
                                      : [UIColor colorWithWhite:1.0 alpha:0.70];
     _masterLabel.text = enabled ? @"总开关 已开" : @"总开关 已关";
