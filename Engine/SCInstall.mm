@@ -330,7 +330,7 @@ static void SCPreferencesChanged(CFNotificationCenterRef center,
 
 #pragma mark - 安装
 
-extern "C" __attribute__((visibility("hidden"))) void SCInstallOnce(void) {
+extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) {
     @autoreleasepool {
         BOOL isSpringBoard = SCIsSpringBoardProcess();
 
