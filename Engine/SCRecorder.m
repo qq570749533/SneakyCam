@@ -341,6 +341,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         case 30:
         case 60:
         case 120:
+        case 240:
             return fps;
         default:
             return 30;
@@ -496,6 +497,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             CMTime frameDuration = CMTimeMake(1, (int32_t)bestFPS);
             device.activeVideoMinFrameDuration = frameDuration;
             device.activeVideoMaxFrameDuration = frameDuration;
+            CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
+            NSInteger shortSide = MIN(dims.width, dims.height);
+            NSString *tier = shortSide >= 2000 ? @"4K" : (shortSide >= 1000 ? @"1080p" : (shortSide >= 700 ? @"720p" : @"480p"));
+            extern void SCDiagNote(NSString *, NSString *);
+            SCDiagNote(@"actualFormat",
+                       [NSString stringWithFormat:@"%@@%ld", tier, (long)bestFPS]);
         } @catch (NSException *exception) {
         }
         [device unlockForConfiguration];
@@ -1330,7 +1337,17 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, silentSelector, NO);
             } @catch (NSException *exception) {
             }
-        } else if ([settings respondsToSelector:NSSelectorFromString(@"setShutterSoundEnabled:")]) {
+        }
+        // 再兜底 KVC：私有属性在不同系统版本上名字不一样，试不到就保持系统默认
+        @try {
+            [settings setValue:@NO forKey:@"shutterSound"];
+        } @catch (NSException *exception) {
+        }
+        @try {
+            [settings setValue:@NO forKey:@"shutterSoundEnabled"];
+        } @catch (NSException *exception) {
+        }
+        if ([settings respondsToSelector:NSSelectorFromString(@"setShutterSoundEnabled:")]) {
             @try {
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(settings,
                                                        NSSelectorFromString(@"setShutterSoundEnabled:"), NO);

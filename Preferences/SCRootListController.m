@@ -49,77 +49,64 @@
 
 - (void)showDiagnostics:(PSSpecifier *)specifier {
     NSDictionary *prefs = SCReadPreferences();
-    NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SneakyCam.diag.plist"];
-    if (!diag) {
-        diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
-    }
+    NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
 
     NSString *qualityRaw = prefs[@"VideoQuality"] ?: @"1080p";
-    NSString *qualityName = qualityRaw;
+    NSString *qualityName = @"1080p";
     if ([qualityRaw containsString:@"3840x2160"]) qualityName = @"4K";
-    else if ([qualityRaw containsString:@"1920x1080"]) qualityName = @"1080p";
     else if ([qualityRaw containsString:@"1280x720"]) qualityName = @"720p";
-    else if ([qualityRaw containsString:@"640x480"]) qualityName = @"480p";
+    else if ([qualityRaw containsString:@"640x480"] || [qualityRaw containsString:@"352x288"]) qualityName = @"480p";
 
     BOOL volumeOn = prefs[@"UseVolumeButtons"] ? [prefs[@"UseVolumeButtons"] boolValue] : YES;
-    NSString *log = [NSString stringWithContentsOfFile:@"/var/tmp/SneakyCam.support.log"
-                                              encoding:NSUTF8StringEncoding
-                                                 error:nil];
-    if (log.length == 0) {
-        log = [NSString stringWithContentsOfFile:@"/var/mobile/Library/SneakyCam.support.log"
-                                        encoding:NSUTF8StringEncoding
-                                           error:nil];
-    }
+    NSString *fps = [NSString stringWithFormat:@"%@", prefs[@"FrameRate"] ?: @"60"];
+    BOOL saveToCamera = [prefs[@"SaveToRoot"] boolValue];
 
-    NSArray *events = [diag[@"log"] isKindOfClass:[NSArray class]] ? diag[@"log"] : @[];
-    NSString *lastEvent = @"";
-    if (events.count > 0) {
-        NSString *raw = events.lastObject;
-        if ([raw isKindOfClass:[NSString class]]) {
-            // 只保留时间 + 事件名，去掉后面的长描述
-            NSArray *parts = [raw componentsSeparatedByString:@" "];
-            NSMutableArray *kept = [NSMutableArray array];
-            for (NSUInteger index = 0; index < parts.count && index < 3; index++) {
-                NSString *part = parts[index];
-                if (index == 2 && [part containsString:@"="]) {
-                    part = [part componentsSeparatedByString:@"="].firstObject;
-                }
-                if (part.length > 0) [kept addObject:part];
-            }
-            lastEvent = [kept componentsJoinedByString:@" "];
-        }
-    }
+    // 音量键动作说成人话
+    NSDictionary *actionNames = @{@"photo": @"拍照", @"video": @"录像", @"switch": @"切换摄像头",
+                                  @"off": @"不执行", @"none": @"不执行"};
+    NSString *upShort = actionNames[prefs[@"VolumeUpAction"] ?: @"photo"] ?: @"拍照";
+    NSString *upLong = actionNames[prefs[@"VolumeUpLongAction"] ?: @"off"] ?: @"不执行";
+    NSString *downShort = actionNames[prefs[@"VolumeDownAction"] ?: @"video"] ?: @"录像";
+    NSString *downLong = actionNames[prefs[@"VolumeDownLongAction"] ?: @"switch"] ?: @"切换摄像头";
 
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"总开关 %@ · 拍照 %@ · 录像 %@ · 音量键 %@\n",
-        [prefs[@"Enabled"] boolValue] ? @"开" : @"关",
-        [prefs[@"PhotoEnabled"] boolValue] ? @"开" : @"关",
-        [prefs[@"VideoEnabled"] boolValue] ? @"开" : @"关",
-        volumeOn ? @"启用" : @"禁用"];
-    [text appendFormat:@"加 %@/%@ · 减 %@/%@\n",
-        prefs[@"VolumeUpAction"] ?: @"photo", prefs[@"VolumeUpLongAction"] ?: @"off",
-        prefs[@"VolumeDownAction"] ?: @"video", prefs[@"VolumeDownLongAction"] ?: @"switch"];
-    [text appendFormat:@"%@ 帧 / %@ · 存%@",
-        prefs[@"FrameRate"] ?: @"60", qualityName,
-        [prefs[@"SaveToRoot"] boolValue] ? @"/var/mobile/Media/Camera" : @"相册"];
+    [text appendFormat:@"主开关：%@\n", [prefs[@"Enabled"] boolValue] ? @"已开启（音量键与控制中心都能用）" : @"已关闭（所有操作都不会执行）"];
+    [text appendFormat:@"拍照：%@　录像：%@\n",
+        [prefs[@"PhotoEnabled"] boolValue] ? @"允许" : @"禁止",
+        [prefs[@"VideoEnabled"] boolValue] ? @"允许" : @"禁止"];
+    [text appendFormat:@"画质：%@　帧率：%@ 帧\n", qualityName, fps];
+    [text appendFormat:@"保存位置：%@\n", saveToCamera ? @"自建的 Camera 文件夹" : @"系统相册"];
 
-    if (diag) {
-        [text appendFormat:@"\n\n音量 hook %@ · 按键 加%@/减%@\n映射 录%@ · 拍%@ · 切%@\n最近 %@",
-            [diag[@"volumeHooks"] boolValue] ? @"已装" : @"未装",
-            diag[@"pressUp"] ?: @0, diag[@"pressDown"] ?: @0,
-            diag[@"videoTrigger"] ?: @"?", diag[@"photoTrigger"] ?: @"?", diag[@"switchTrigger"] ?: @"?",
-            lastEvent.length > 0 ? lastEvent : @"无"];
-        if (diag[@"photoFail"]) {
-            [text appendFormat:@"\n拍照失败 %@", diag[@"photoFail"]];
-        }
-        if (diag[@"videoFail"]) {
-            [text appendFormat:@"\n录像失败 %@", diag[@"videoFail"]];
-        }
+    if (volumeOn) {
+        [text appendFormat:@"音量加：短按%@ / 长按%@\n音量减：短按%@ / 长按%@\n",
+            upShort, upLong, downShort, downLong];
     } else {
-        [text appendString:@"\n\n主插件未在 SpringBoard 加载（无运行态诊断），可重启一次设备再看"];
+        [text appendString:@"音量键：已停用（不会响应）\n"];
     }
 
-
+    if (diag) {
+        BOOL hooks = [diag[@"volumeHooks"] boolValue];
+        [text appendFormat:@"\n运行状态：%@\n", hooks ? @"正常（音量键已被接住）" : @"异常（音量键没接住，重启一次设备再试）"];
+        [text appendFormat:@"已按键：加 %@ 次 / 减 %@ 次\n", diag[@"pressUp"] ?: @0, diag[@"pressDown"] ?: @0];
+        if (diag[@"actualFormat"]) {
+            [text appendFormat:@"实际录像：%@\n", diag[@"actualFormat"]];
+        }
+        [text appendFormat:@"正在录制：%@\n", [diag[@"recording"] boolValue] ? @"是" : @"否"];
+        if (diag[@"photoSaved"]) {
+            [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
+        }
+        if (diag[@"photoFail"]) {
+            [text appendFormat:@"最近拍照：失败（%@）\n", diag[@"photoFail"]];
+        }
+        if (diag[@"videoFail"]) {
+            [text appendFormat:@"最近录像：失败（%@）\n", diag[@"videoFail"]];
+        }
+        if (diag[@"lockStop"]) {
+            [text appendString:@"锁屏处理：已按设置停止录像\n"];
+        }
+    } else {
+        [text appendString:@"\n运行状态：主程序还没在这一层加载，重启一次设备后再看"];
+    }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"诊断信息"
                                                                    message:text
@@ -163,12 +150,6 @@
 
 #pragma mark - 自定义图标
 
-- (void)selectCustomImage:(PSSpecifier *)specifier {
-    UIImagePickerController *picker = [[UIImagePickerController alloc] init];
-    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
-    picker.delegate = self;
-    [self presentViewController:picker animated:YES completion:nil];
-}
 
 - (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey,id> *)info {
     UIImage *image = info[UIImagePickerControllerOriginalImage];

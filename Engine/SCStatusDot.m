@@ -169,8 +169,9 @@ static void SCStatusDotObserver(CFNotificationCenterRef center,
         }
         window.frame = [UIScreen mainScreen].bounds;
 
-        double offsetX = [config sc_engine_doubleForKey:@"StatusBarIndicatorOffsetX" defaultValue:0.5];
-        double offsetY = [config sc_engine_doubleForKey:@"StatusBarIndicatorOffsetY" defaultValue:0.05];
+        // 偏移滑条已下架，位置固定：顶部居中
+        double offsetX = 0.5;
+        double offsetY = 0.05;
         offsetX = MAX(0.0, MIN(1.0, offsetX));
         offsetY = MAX(0.0, MIN(1.0, offsetY));
 

@@ -45,8 +45,8 @@ static BOOL SCIsSpringBoardProcess(void) {
 
 #pragma mark - 诊断
 
-static NSString * const SCDiagPath = @"/var/mobile/Library/SneakyCam.diag.plist";
-static NSString * const SCDiagPathAlt = @"/var/tmp/SneakyCam.diag.plist";
+// 只保留这一份运行态文件，覆盖写、不追加，装完不再产生日志
+static NSString * const SCDiagPath = @"/var/tmp/SneakyCam.diag.plist";
 static void SCWriteDiagnostics(NSString *stage);
 static BOOL SCVolumeHooksInstalled;
 static NSInteger SCDiagPressUp, SCDiagPressDown;
@@ -63,37 +63,12 @@ static NSMutableDictionary<NSString *, NSString *> *SCDiagNotes(void) {
     return notes;
 }
 
-// 事件流水：按键 → 手势 → 采集结果，按时间顺序最多留 24 条
-static NSMutableArray<NSString *> *SCDiagLog(void) {
-    static NSMutableArray<NSString *> *log;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        log = [NSMutableArray array];
-    });
-    return log;
-}
-
-static NSString * const SCDiagLogPath = @"/var/mobile/Library/SneakyCam.log";
-
-static void SCAppendLogLine(NSString *line) {
-    NSMutableArray<NSString *> *log = SCDiagLog();
-    @synchronized (log) {
-        [log addObject:line];
-        while (log.count > 24) {
-            [log removeObjectAtIndex:0];
+// 新一轮动作开始前清掉上一次的结果，避免面板显示过期状态
+static void SCDiagClearNotes(NSArray<NSString *> *keys) {
+    @synchronized (SCDiagNotes()) {
+        for (NSString *key in keys) {
+            [SCDiagNotes() removeObjectForKey:key];
         }
-    }
-    @try {
-        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:SCDiagLogPath];
-        if (!handle) {
-            [[NSFileManager defaultManager] createFileAtPath:SCDiagLogPath contents:nil attributes:nil];
-            handle = [NSFileHandle fileHandleForWritingAtPath:SCDiagLogPath];
-            chmod(SCDiagLogPath.fileSystemRepresentation, 0666);
-        }
-        [handle seekToEndOfFile];
-        [handle writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
-        [handle closeFile];
-    } @catch (NSException *exception) {
     }
 }
 
@@ -105,10 +80,6 @@ extern "C" void SCDiagNote(NSString *key, NSString *value) {
     @synchronized (SCDiagNotes()) {
         SCDiagNotes()[key] = text;
     }
-    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-    formatter.dateFormat = @"HH:mm:ss";
-    SCAppendLogLine([NSString stringWithFormat:@"%@ %@=%@",
-                     [formatter stringFromDate:[NSDate date]], key, text]);
     SCWriteDiagnostics(@"note");
 }
 
@@ -134,16 +105,8 @@ static void SCWriteDiagnostics(NSString *stage) {
         @synchronized (SCDiagNotes()) {
             [info addEntriesFromDictionary:SCDiagNotes()];
         }
-        @synchronized (SCDiagLog()) {
-            info[@"log"] = [SCDiagLog() copy];
-        }
-        BOOL wrote = [info writeToFile:SCDiagPath atomically:YES];
-        if (wrote) {
+        if ([info writeToFile:SCDiagPath atomically:YES]) {
             chmod(SCDiagPath.fileSystemRepresentation, 0666);
-        }
-        // 兜底位置：/var/mobile/Library 在部分 roothide 环境写不进去时，面板改读这里
-        if ([info writeToFile:SCDiagPathAlt atomically:YES]) {
-            chmod(SCDiagPathAlt.fileSystemRepresentation, 0666);
         }
     } @catch (NSException *exception) {
     }
@@ -190,6 +153,7 @@ static void SCInstallVolumeHooks(void);
 
 static void SCFirePhoto(void) {
     SCDiagLastAction = @"photo";
+    SCDiagClearNotes(@[@"photoSaved", @"photoFail", @"photoSaveFail"]);
     if (!SCEngineActionsAllowed()) {
         SCDiagNote(@"skip", @"photo:总开关关或正在播放");
         return;
@@ -199,6 +163,7 @@ static void SCFirePhoto(void) {
 
 static void SCFireVideo(void) {
     SCDiagLastAction = @"video";
+    SCDiagClearNotes(@[@"videoFail"]);
     if (!SCEngineActionsAllowed()) {
         SCDiagNote(@"skip", @"video:总开关关或正在播放");
         return;
@@ -213,6 +178,33 @@ static void SCFireSwitchCamera(void) {
         return;
     }
     [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_switchCamera];
+}
+
+static void SCLockStateChanged(CFNotificationCenterRef center,
+                               void *observer,
+                               CFStringRef name,
+                               const void *object,
+                               CFDictionaryRef userInfo) {
+    @try {
+        NSString *note = (__bridge NSString *)name;
+        BOOL locked = [note hasSuffix:@"lockcomplete"] ||
+                      [note hasSuffix:@"lockstate"];
+        if (!locked) {
+            return;
+        }
+        BOOL keep = [[SCEngineConfig sc_engine_shared] sc_engine_boolForKey:@"keepLockScreenRecording"
+                                                                  defaultValue:YES];
+        if (keep) {
+            return;
+        }
+        SCEngineRecorder *recorder = [SCEngineRecorder sc_engine_sharedRecorder];
+        if ([recorder sc_engine_isVideoRecording]) {
+            [recorder sc_engine_toggleVideo];
+            SCDiagLastAction = @"lock-stop";
+            SCDiagNote(@"lockStop", @"锁屏停止录像");
+        }
+    } @catch (NSException *exception) {
+    }
 }
 
 static void SCDarwinNotification(CFNotificationCenterRef center,
@@ -528,6 +520,34 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         if (!isSpringBoard) {
             return;
+        }
+
+        // 锁屏事件：com.apple.springboard.lockcomplete（另留 lockstate 兼容）
+        @try {
+            CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
+            for (NSString *note in @[@"com.apple.springboard.lockcomplete",
+                                     @"com.apple.springboard.lockstate"]) {
+                CFNotificationCenterAddObserver(darwin,
+                                                NULL,
+                                                SCLockStateChanged,
+                                                (__bridge CFStringRef)note,
+                                                NULL,
+                                                CFNotificationSuspensionBehaviorDeliverImmediately);
+            }
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            // 清掉旧版本留下的日志文件，之后不再生成
+            NSArray<NSString *> *legacy = @[@"/var/mobile/Library/SneakyCam.log",
+                                             @"/var/mobile/Library/SneakyCam.diag.plist",
+                                             @"/var/mobile/Library/SneakyCam.support.log",
+                                             @"/var/tmp/SneakyCam.support.log",
+                                             @"/var/tmp/SneakyCam.springboard.log"];
+            for (NSString *path in legacy) {
+                [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+            }
+        } @catch (NSException *exception) {
         }
 
         @try {
