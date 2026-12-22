@@ -1,6 +1,6 @@
 Package: com.huayuarc.sneakycam
 Name: SneakyCam 隐私相机
-Description: 隐私相机（ysxj 引擎移植版）
+Description: 一款支持息屏状态使用拍照或录像的插件。即使在关闭屏幕的情况下，也能随时随地谨慎地拍照或录制视频。控制中心增加一键启用/关闭模块。视频或者照片默认保存路径：var/mobile/Media/Camera。
  * 息屏/锁屏静默拍照、录像，音量键短按与长按可分别指派动作
  * 录像中可切前后摄，分段录制自动合并；默认保存到系统相册
  * 三通道震动反馈（CoreHaptics + UIImpactFeedback + 系统音），强弱可调、可测试
@@ -15,5 +15,5 @@ Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
 Replaces: com.poq.sneakycam
 Conflicts: com.poq.sneakycam
 Architecture: iphoneos-arm64e
-Version: 2.2.20
+Version: 2.2.21
 icon: https://huayuarc.github.io/icon/SneakyCam.png
