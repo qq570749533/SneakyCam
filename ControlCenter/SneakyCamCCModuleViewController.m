@@ -137,9 +137,13 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 - (void)layoutCardGlyph:(UIImageView *)glyph label:(UILabel *)label inCard:(UIButton *)card {
     CGFloat w = CGRectGetWidth(card.bounds), h = CGRectGetHeight(card.bounds);
     CGFloat side = MIN(22.0, h * 0.28);
-    CGFloat glyphY = floor(h * 0.33 - side * 0.5);
+    CGFloat labelH = 15.0;
+    CGFloat spacing = 4.0;
+    CGFloat blockH = side + spacing + labelH;
+    CGFloat glyphY = floor((h - blockH) / 2.0);
     glyph.frame = CGRectIntegral(CGRectMake((w - side) / 2.0, glyphY, side, side));
-    label.frame = CGRectIntegral(CGRectMake(3.0, CGRectGetMaxY(glyph.frame) + 6.0, MAX(0.0, w - 6.0), 16.0));
+    label.frame = CGRectIntegral(CGRectMake(2.0, CGRectGetMaxY(glyph.frame) + spacing,
+                                             MAX(0.0, w - 4.0), labelH));
 }
 
 - (void)viewDidLayoutSubviews {
@@ -173,15 +177,21 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     }
 
     // 三键并排居中、间距一致，且三块边框尺寸完全相同：拍照 | 总开关 | 录像
-    CGFloat pad = 22.0, gap = 9.0;
-    CGFloat avail = MAX(0.0, w - pad * 2.0 - gap * 2.0);
-    CGFloat colW = floor(avail / 3.0);
-    CGFloat cardH = MAX(58.0, h - 22.0);
-    CGFloat top = floor((h - cardH) / 2.0);
+    // 三颗正圆等距居中：拍照 | 总开关 | 录像
+    CGFloat gap = 10.0;
+    CGFloat side = MAX(48.0, h - 12.0);
+    side = MIN(side, floor((w - gap * 2.0 - 16.0) / 3.0));
+    CGFloat rowW = side * 3.0 + gap * 2.0;
+    CGFloat startX = floor((w - rowW) / 2.0);
+    CGFloat top = floor((h - side) / 2.0);
+    CGFloat radius = side / 2.0;
 
-    _photoButton.frame = CGRectMake(pad, top, colW, cardH);
-    _masterButton.frame = CGRectMake(pad + colW + gap, top, colW, cardH);
-    _videoButton.frame = CGRectMake(pad + colW * 2.0 + gap * 2.0, top, colW, cardH);
+    _photoButton.frame = CGRectMake(startX, top, side, side);
+    _masterButton.frame = CGRectMake(startX + side + gap, top, side, side);
+    _videoButton.frame = CGRectMake(startX + side * 2.0 + gap * 2.0, top, side, side);
+    _photoButton.layer.cornerRadius = radius;
+    _masterButton.layer.cornerRadius = radius;
+    _videoButton.layer.cornerRadius = radius;
     [self layoutCardGlyph:_photoGlyph label:_photoLabel inCard:_photoButton];
     [self layoutCardGlyph:_videoGlyph label:_videoLabel inCard:_videoButton];
     [self layoutCardGlyph:_masterGlyph label:_masterLabel inCard:_masterButton];
@@ -264,7 +274,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 - (BOOL)shouldBeginTransitionToExpandedContentModule { return YES; }
 - (void)willTransitionToExpandedContentMode:(BOOL)animated { [self refreshState];[self.view setNeedsLayout]; }
 - (void)willReturnToExpandedContentModule { [self refreshState];[self.view setNeedsLayout]; }
-- (CGFloat)preferredExpandedContentHeight { return 100.0; }
+- (CGFloat)preferredExpandedContentHeight { return 104.0; }
 - (CGFloat)preferredExpandedContentWidth { CGFloat w = CGRectGetWidth(UIScreen.mainScreen.bounds) - 48.0;return MIN(MAX(w,240.0),340.0); }
 - (BOOL)providesOwnPlatter { return NO; }
 @end
