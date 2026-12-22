@@ -86,7 +86,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     l.adjustsFontSizeToFitWidth = YES;
     l.minimumScaleFactor = 0.8;
     l.numberOfLines = 1;
-    l.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    l.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
     return l;
 }
 
@@ -103,7 +103,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 }
 
 - (void)buildExpandedPanel {
-    UIImageSymbolConfiguration *big = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+    UIImageSymbolConfiguration *big = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
 
     _photoButton = [self cardButtonWithAction:@selector(takePhoto:)];
     _photoGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"camera.fill" withConfiguration:big]];
@@ -136,8 +136,8 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 
 - (void)layoutCardGlyph:(UIImageView *)glyph label:(UILabel *)label inCard:(UIButton *)card {
     CGFloat w = CGRectGetWidth(card.bounds), h = CGRectGetHeight(card.bounds);
-    CGFloat side = MIN(22.0, h * 0.28);
-    CGFloat labelH = 15.0;
+    CGFloat side = MIN(18.0, h * 0.32);
+    CGFloat labelH = 13.0;
     CGFloat spacing = 4.0;
     CGFloat blockH = side + spacing + labelH;
     CGFloat glyphY = floor((h - blockH) / 2.0);
@@ -179,7 +179,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
     // 三键并排居中、间距一致，且三块边框尺寸完全相同：拍照 | 总开关 | 录像
     // 三颗正圆等距居中：拍照 | 总开关 | 录像
     CGFloat gap = 10.0;
-    CGFloat side = MAX(48.0, h - 12.0);
+    CGFloat side = MAX(40.0, h - 12.0);
     side = MIN(side, floor((w - gap * 2.0 - 16.0) / 3.0));
     CGFloat rowW = side * 3.0 + gap * 2.0;
     CGFloat startX = floor((w - rowW) / 2.0);
@@ -274,7 +274,7 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 - (BOOL)shouldBeginTransitionToExpandedContentModule { return YES; }
 - (void)willTransitionToExpandedContentMode:(BOOL)animated { [self refreshState];[self.view setNeedsLayout]; }
 - (void)willReturnToExpandedContentModule { [self refreshState];[self.view setNeedsLayout]; }
-- (CGFloat)preferredExpandedContentHeight { return 104.0; }
+- (CGFloat)preferredExpandedContentHeight { return 68.0; }
 - (CGFloat)preferredExpandedContentWidth { CGFloat w = CGRectGetWidth(UIScreen.mainScreen.bounds) - 48.0;return MIN(MAX(w,240.0),340.0); }
 - (BOOL)providesOwnPlatter { return NO; }
 @end
