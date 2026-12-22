@@ -96,9 +96,14 @@
             [text appendFormat:@"\n\n%@", [extras componentsJoinedByString:@"\n"]];
         }
 
-        NSString *supportLog = [NSString stringWithContentsOfFile:@"/var/mobile/Library/SneakyCam.support.log"
+        NSString *supportLog = [NSString stringWithContentsOfFile:@"/var/tmp/SneakyCam.support.log"
                                                         encoding:NSUTF8StringEncoding
                                                            error:nil];
+        if (supportLog.length == 0) {
+            supportLog = [NSString stringWithContentsOfFile:@"/var/mobile/Library/SneakyCam.support.log"
+                                                   encoding:NSUTF8StringEncoding
+                                                      error:nil];
+        }
         if (supportLog.length > 0) {
             NSArray *lines = [supportLog componentsSeparatedByString:@"\n"];
             NSUInteger start = lines.count > 8 ? lines.count - 8 : 0;

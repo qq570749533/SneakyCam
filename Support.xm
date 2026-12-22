@@ -7,14 +7,6 @@
 - (NSString *)applicationID;
 @end
 
-%hook FigCaptureClientSessionMonitor
-- (void)_updateClientStateCondition:(id)condition newValue:(id)value {
-    NSString *app = [((id)self) respondsToSelector:@selector(applicationID)] ? [((id)self) applicationID] : nil;
-    if ([app isEqualToString:@"com.apple.springboard"]) return;
-    %orig;
-}
-%end
-
 %hook FigCaptureClientSessionMonitorClient
 - (BOOL)hasBackgroundCameraAccess {
     NSString *app = [((id)self) respondsToSelector:@selector(applicationID)] ? [((id)self) applicationID] : nil;
@@ -24,7 +16,7 @@
 %end
 
 static void SCSupportLog(NSString *line) {
-    NSString *path = @"/var/mobile/Library/SneakyCam.support.log";
+    NSString *path = @"/var/tmp/SneakyCam.support.log";
     @try {
         if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
             [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];

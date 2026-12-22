@@ -194,6 +194,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (void)sc_engine_diagSessionNotification:(NSNotification *)notification {
+    @try {
+        NSError *error = notification.userInfo[AVCaptureSessionErrorKey];
+        NSString *detail = error
+            ? [NSString stringWithFormat:@"%ld %@", (long)error.code, error.localizedDescription ?: @""]
+            : @"无错误对象";
+        SCDiagNote(@"sessionEvent",
+                   [NSString stringWithFormat:@"%@ %@", notification.name, detail]);
+    } @catch (NSException *exception) {
+    }
 }
 
 - (void)sc_engine_sessionInterruptionEnded:(NSNotification *)notification {
@@ -1271,7 +1280,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCEngineCompatPrewriteState();
     [session startRunning];
     if (!session.isRunning) {
-        SCDiagNote(@"photoFail", @"session 启动失败（授权/资源被占）");
+        // 首次启动偶发失败：给 daemon 一点时间再试一次
+        usleep(250 * 1000);
+        [session startRunning];
+    }
+    if (!session.isRunning) {
+        SCDiagNote(@"photoFail",
+                   [NSString stringWithFormat:@"session 启动失败 inputs=%lu outputs=%lu",
+                    (unsigned long)session.inputs.count, (unsigned long)session.outputs.count]);
         [self sc_engine_cleanupPhotoSession];
         return;
     }
