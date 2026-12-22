@@ -1,3 +1,6 @@
+# 正式包口径：去 debug 版本后缀、strip 调试符号（对齐 SneakyCamMenu）
+FINALPACKAGE = 1
+DEBUG = 0
 # 固定 arm64e 单片（rootless / roothide 同口径，不 thin 出 arm64）
 ARCHS = arm64e
 TARGET := iphone:clang:16.5:15.0
