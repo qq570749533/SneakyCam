@@ -1,5 +1,6 @@
 #import "SCRecorder.h"
 
+#import "SCPaths.h"
 extern void SCDiagNote(NSString *key, NSString *value);
 #import "SCConfig.h"
 #import "SCCompat.h"
@@ -1083,10 +1084,27 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (void)sc_engine_switchCamera {
+    // 没在录像时也切：改的是默认镜头，下一次拍照 / 录像直接用另一颗
+    if (!self.sc_engine_isVideoRecording) {
+        NSInteger current = [self sc_engine_cfgInt:@"cameraPosition" def:0];
+        BOOL toFront = (current != 1);
+        SCWritePreference(@"CameraDevice",
+                          toFront ? @"AVCaptureDevicePositionFront"
+                                  : @"AVCaptureDevicePositionBack");
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFSTR("com.spark.SneakyCam.preferences-changed"),
+                                             NULL, NULL, true);
+        [[SCEngineConfig sc_engine_shared] sc_engine_reload];
+        self.sessionCameraPosition = toFront ? 1 : 0;
+        SCDiagNote(@"switch", toFront ? @"切到前置" : @"切到后置");
+        [self sc_engine_fireHapticForEvent:toFront ? @"front" : @"back"];
+        return;
+    }
     dispatch_async(self.sessionQueue, ^{
         @try {
             if (!self.sc_engine_isVideoRecording || !self.session || !self.videoInput ||
                 !self.movieOutput) {
+                SCDiagNote(@"switchFail", @"录像会话不在位");
                 return;
             }
             NSInteger currentPosition = self.sessionCameraPosition;
@@ -1096,12 +1114,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             AVCaptureDevice *device = [self sc_engine_videoDeviceForPosition:newPosition
                                                                        ultraWide:ultraWide];
             if (!device) {
+                SCDiagNote(@"switchFail", @"拿不到另一颗摄像头");
                 [self sc_engine_fireHapticForEvent:@"video"];
                 return;
             }
             NSError *error = nil;
             AVCaptureDeviceInput *newInput = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
             if (!newInput || error) {
+                SCDiagNote(@"switchFail", error.localizedDescription ?: @"创建输入失败");
                 [self sc_engine_fireHapticForEvent:@"video"];
                 return;
             }
@@ -1118,6 +1138,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 AVCaptureDeviceFormat *format = [self sc_engine_bestFormatForDevice:device];
                 [self sc_engine_applyVideoFormat:format toDevice:device];
                 [self sc_engine_applyTorchToDevice:device];
+                SCDiagNote(@"switch", currentPosition == 1 ? @"录像中切到后置" : @"录像中切到前置");
                 [self sc_engine_fireHapticForEvent:currentPosition == 1 ? @"back" : @"front"];
             } else {
                 [self.session addInput:self.videoInput];

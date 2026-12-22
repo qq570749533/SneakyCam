@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (double)sc_engine_doubleForKey:(NSString *)key defaultValue:(double)defaultValue;
 - (nullable NSString *)sc_engine_stringForKey:(NSString *)key defaultValue:(nullable NSString *)defaultValue;
 - (BOOL)sc_engine_isEnabled;
+// 立即重建偏好快照（改完偏好想马上生效时调用）
+- (void)sc_engine_reload;
 
 @end
 
