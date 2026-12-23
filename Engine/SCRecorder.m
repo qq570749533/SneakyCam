@@ -118,6 +118,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (AVCaptureDeviceFormat *)sc_engine_bestFormatForDevice:(AVCaptureDevice *)device;
 - (NSInteger)sc_engine_bestFPSForFormat:(AVCaptureDeviceFormat *)format preferred:(NSInteger)preferred;
 - (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device;
+- (void)sc_engine_applyFrameDurations:(NSInteger)fps toDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_applyTorchToDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_applyTorchForRecording;
@@ -936,9 +937,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 continue;
             }
             device.activeFormat = candidate;
-            CMTime duration = CMTimeMake(1, 30);
-            device.activeVideoMinFrameDuration = duration;
-            device.activeVideoMaxFrameDuration = duration;
+            [self sc_engine_applyFrameDurations:30 toDevice:device];
             tried++;
             if ([self sc_engine_connection:connection
                      supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
@@ -959,9 +958,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             if (original) {
                 device.activeFormat = original;
                 if (originalFPS > 0) {
-                    CMTime duration = CMTimeMake(1, (int32_t)originalFPS);
-                    device.activeVideoMinFrameDuration = duration;
-                    device.activeVideoMaxFrameDuration = duration;
+                    [self sc_engine_applyFrameDurations:originalFPS toDevice:device];
                 }
             }
             self.stabCachedLongSide = 0;
@@ -1016,9 +1013,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                                 if (![self sc_engine_format:device.activeFormat supportsFPS:candidate]) {
                                     continue;
                                 }
-                                CMTime duration = CMTimeMake(1, (int32_t)candidate);
-                                device.activeVideoMinFrameDuration = duration;
-                                device.activeVideoMaxFrameDuration = duration;
+                                [self sc_engine_applyFrameDurations:candidate toDevice:device];
                                 if ([self sc_engine_connection:connection
                                             supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
                                     cinematicOK = YES;
@@ -1085,6 +1080,27 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 }
 
+- (void)sc_engine_applyFrameDurations:(NSInteger)fps toDevice:(AVCaptureDevice *)device {
+    if (!device || fps <= 0) {
+        return;
+    }
+    // 关键：min/max 时长不能锁成同一个值。锁死之后曝光没有余量，
+    // 系统会拒绝接管防抖（preferred 设了、active 永远 Off）。
+    NSInteger lowest = fps;
+    for (AVFrameRateRange *range in device.activeFormat.videoSupportedFrameRateRanges) {
+        NSInteger minFPS = (NSInteger)floor(range.minFrameRate + 0.001);
+        if (minFPS > 0 && minFPS < lowest) {
+            lowest = minFPS;
+        }
+    }
+    NSInteger headroom = MIN(fps, 30);
+    if (headroom < lowest) {
+        headroom = lowest;
+    }
+    device.activeVideoMinFrameDuration = CMTimeMake(1, (int32_t)fps);
+    device.activeVideoMaxFrameDuration = CMTimeMake(1, (int32_t)headroom);
+}
+
 - (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device {
     if (!device) {
         return;
@@ -1105,9 +1121,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                             wantDims.width, wantDims.height, gotDims.width, gotDims.height]);
             }
             NSInteger bestFPS = [self sc_engine_bestFPSForFormat:device.activeFormat preferred:fps];
-            CMTime frameDuration = CMTimeMake(1, (int32_t)bestFPS);
-            device.activeVideoMinFrameDuration = frameDuration;
-            device.activeVideoMaxFrameDuration = frameDuration;
+            [self sc_engine_applyFrameDurations:bestFPS toDevice:device];
             CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
             NSInteger shortSide = MIN(dims.width, dims.height);
             NSString *tier = shortSide >= 2000 ? @"4K" : (shortSide >= 1000 ? @"1080p" : (shortSide >= 700 ? @"720p" : @"480p"));
