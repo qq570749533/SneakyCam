@@ -27,6 +27,14 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
 
     #define SC_PREF(key, def) ({ id _v = prefs[key]; _v ?: (def); })
     #define SC_BOOL(key, def) ([prefs[key] isKindOfClass:[NSNumber class]] ? [prefs[key] boolValue] : (def))
+    // 数字档位：PSListItemsController 可能把值存成字符串，统一双兼容
+    #define SC_NUM(key, def) ({ id _v = prefs[key]; NSNumber *_n = nil; \
+        if ([_v isKindOfClass:[NSNumber class]]) _n = _v; \
+        else if ([_v isKindOfClass:[NSString class]]) { \
+            NSString *_s = (NSString *)_v; \
+            if (_s.length > 0) _n = @([_s doubleValue]); \
+        } \
+        _n ?: (def); })
 
     out[@"enabled"] = @(SC_BOOL(@"Enabled", NO));
     out[@"photoEnabled"] = @(SC_BOOL(@"PhotoEnabled", YES));
@@ -36,7 +44,10 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"videoStabilization"] = @(SC_BOOL(@"VideoStabilizationEnabled", NO));
     out[@"keepLockScreenRecording"] = @(SC_BOOL(@"LockScreenKeepRecording", YES));
     // 系统自带传感器绿点：由「状态栏指示」控制，去掉这条就是完全隐身
-    out[@"showPrivacyIndicator"] = @(SC_BOOL(@"StatusBarIndicators", NO));
+    out[@"showPrivacyIndicator"] = @(SC_BOOL(@"StatusBarIndicators", YES));
+    // 自绘录制点的位置（0~1 归一化），设置页两条滑条
+    out[@"StatusBarIndicatorOffsetX"] = SC_NUM(@"StatusBarIndicatorOffsetX", @0.5);
+    out[@"StatusBarIndicatorOffsetY"] = SC_NUM(@"StatusBarIndicatorOffsetY", @0.05);
     out[@"disableIfPlayback"] = @(SC_BOOL(@"DisableIfPlayback", NO));
     // 录制指示点：SCStatusDot 从快照里读这个键，漏了就会被当成永远关闭
     out[@"RecordingIndicator"] = @(SC_BOOL(@"RecordingIndicator", NO));
@@ -73,12 +84,6 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     BOOL front = [camera isKindOfClass:[NSString class]] && [(NSString *)camera containsString:@"Front"];
     out[@"cameraPosition"] = @(front ? 1 : 0);
     out[@"ultraWide"] = @(SC_BOOL(@"UltraWide", NO));
-
-    #define SC_NUM(key, def) ({ id _v = prefs[key]; NSNumber *_n = nil; \
-        if ([_v isKindOfClass:[NSNumber class]]) _n = _v; \
-        else if ([_v isKindOfClass:[NSString class]]) { double _d = [(NSString *)_v doubleValue]; \
-            if ([(NSString *)_v length] > 0) _n = @(_d); } \
-        _n ?: (def); })
 
     out[@"hapticEnabled"] = @(SC_BOOL(@"HapticFeedback", YES));
     out[@"hapticStrength"] = SC_NUM(@"HapticStrength", @2);

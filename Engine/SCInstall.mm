@@ -7,6 +7,7 @@
 #import <sys/stat.h>
 
 #import "SCConfig.h"
+#import "SCIndicatorHook.h"
 #import "SCDiag.h"
 #import "SCController.h"
 #import "SCGestureHandler.h"
@@ -721,8 +722,10 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         } @catch (NSException *exception) {
         }
 
-        // 系统状态栏绿点控制在实际系统上无效，已停用，避免无谓 hook
-
+        @try {
+            [[SCEngineIndicatorHook sc_engine_shared] sc_engine_install];
+        } @catch (NSException *exception) {
+        }
 
         @try {
             [[SCStatusDot sc_dot_shared] sc_dot_install];
