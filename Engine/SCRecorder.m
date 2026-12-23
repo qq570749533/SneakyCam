@@ -686,17 +686,40 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
     NSString *support = @"无";
-    if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
+    if ([self sc_engine_connection:connection supportsStabilization:(AVCaptureVideoStabilizationMode)3]) {
+        support = @"电影级扩展";
+    } else if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
         support = @"电影级";
-    } else if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]) {
-        support = @"自动";
     } else if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeStandard]) {
         support = @"标准";
+    } else if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]) {
+        support = @"自动";
+    }
+    {
+        AVCaptureDevice *diagDevice = [self sc_engine_deviceForConnection:connection] ?: self.videoInput.device;
+        AVCaptureDeviceFormat *diagFormat = diagDevice.activeFormat;
+        BOOL f3 = NO, f2 = NO, f1 = NO;
+        if ([diagFormat respondsToSelector:@selector(isVideoStabilizationModeSupported:)]) {
+            f3 = [(id)diagFormat isVideoStabilizationModeSupported:(AVCaptureVideoStabilizationMode)3];
+            f2 = [(id)diagFormat isVideoStabilizationModeSupported:AVCaptureVideoStabilizationModeCinematic];
+            f1 = [(id)diagFormat isVideoStabilizationModeSupported:AVCaptureVideoStabilizationModeStandard];
+        }
+        SCDiagNote(@"stabilizationRaw",
+                   [NSString stringWithFormat:@"conn=%@ fmt=%@ enable=%@ 格式3/2/1=%d/%d/%d 连接3/2/1/自动=%d/%d/%d/%d",
+                    connection.isVideoStabilizationSupported ? @"支持" : @"否",
+                    diagFormat ? @"有" : @"无",
+                    connection.enablesVideoStabilizationWhenAvailable ? @"开" : @"关",
+                    f3, f2, f1,
+                    [self sc_engine_connection:connection supportsStabilization:(AVCaptureVideoStabilizationMode)3],
+                    [self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeCinematic],
+                    [self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeStandard],
+                    [self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]]);
     }
     SCDiagNote(@"stabilizationSupport", support);
-    NSString *name = active == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
+    NSString *name = ((NSInteger)active) == 3 ? @"电影级扩展"
+                     : (active == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
                      : (active == AVCaptureVideoStabilizationModeStandard ? @"标准"
-                     : (active == AVCaptureVideoStabilizationModeAuto ? @"自动" : @"未生效"));
+                     : (active == AVCaptureVideoStabilizationModeAuto ? @"自动" : @"未生效")));
     SCDiagNote(@"stabilizationActive", name);
 }
 
@@ -1061,13 +1084,29 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                     }
                 }
             }
+            // 取设备（连接取不到就退回我们自己的 videoInput，避免拿到 nil 直接判「关」）
             AVCaptureDevice *pickDevice = [self sc_engine_deviceForConnection:connection];
-            NSInteger bestMode = [self sc_engine_bestStabilizationModeForDevice:pickDevice];
-            AVCaptureVideoStabilizationMode picked =
-                bestMode == 3 ? (AVCaptureVideoStabilizationMode)3
-                : (bestMode == 2 ? AVCaptureVideoStabilizationModeCinematic
-                : (bestMode == 1 ? AVCaptureVideoStabilizationModeStandard
-                : AVCaptureVideoStabilizationModeOff));
+            if (!pickDevice) {
+                pickDevice = self.videoInput.device;
+            }
+            // 先问连接自己支不支持（3 电影级扩展 → 2 电影级 → 1 标准），再退回设备格式判断
+            AVCaptureVideoStabilizationMode picked = AVCaptureVideoStabilizationModeOff;
+            NSInteger connectionModes[] = {3, 2, 1};
+            for (int i = 0; i < 3; i++) {
+                NSInteger mode = connectionModes[i];
+                if ([self sc_engine_connection:connection
+                         supportsStabilization:(AVCaptureVideoStabilizationMode)mode]) {
+                    picked = (AVCaptureVideoStabilizationMode)mode;
+                    break;
+                }
+            }
+            if (picked == AVCaptureVideoStabilizationModeOff) {
+                NSInteger bestMode = [self sc_engine_bestStabilizationModeForDevice:pickDevice];
+                picked = bestMode == 3 ? (AVCaptureVideoStabilizationMode)3
+                       : (bestMode == 2 ? AVCaptureVideoStabilizationModeCinematic
+                       : (bestMode == 1 ? AVCaptureVideoStabilizationModeStandard
+                       : AVCaptureVideoStabilizationModeOff));
+            }
             if (picked == AVCaptureVideoStabilizationModeOff &&
                 [self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]) {
                 picked = AVCaptureVideoStabilizationModeAuto;
@@ -1102,8 +1141,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             NSString *pickedName = picked == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
                                  : (picked == AVCaptureVideoStabilizationModeAuto ? @"自动"
                                  : (picked == AVCaptureVideoStabilizationModeStandard ? @"标准" : @"关"));
-            SCDiagNote(@"stabilization", [NSString stringWithFormat:@"请求生效 %@%@", pickedName,
-                                          cinematicOK ? @"" : @"（该帧率硬件不支持电影级）"]);
+            SCDiagNote(@"stabilization", [NSString stringWithFormat:@"请求生效 %@", pickedName]);
         } @catch (NSException *exception) {
         }
     }
