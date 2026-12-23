@@ -76,6 +76,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 // 上次真正跑起来的档位（含当时的画质设置），设置一改就失效
 @property (nonatomic, strong) NSString *stickyTierPreset;
 @property (nonatomic, assign) NSInteger stickyTierQuality;
+@property (nonatomic, assign) NSInteger stabCachedLongSide;
 @property (nonatomic, assign) NSInteger sessionCameraPosition;
 @property (nonatomic, assign) BOOL pendingCameraSwitch;
 @property (nonatomic, strong) AVCaptureSession *photoSession;
@@ -154,6 +155,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output;
 - (void)sc_engine_finalizeStabilizationAttempt:(NSInteger)attempt;
 - (BOOL)sc_engine_negotiateStabilizationForConnection:(AVCaptureConnection *)connection;
+- (AVCaptureDeviceFormat *)sc_engine_stabFormatForDevice:(AVCaptureDevice *)device
+                                               longSide:(NSInteger)longSide
+                                                    fps:(NSInteger)fps;
+- (void)sc_engine_restabilizeAfterCameraSwitch:(NSInteger)attempt;
+- (void)sc_engine_upgradePhotoOutputIfNeeded;
+- (void)sc_engine_restoreFormatForStabilizationOff;
 - (void)sc_engine_muteRingerForRecording;
 - (void)sc_engine_restoreRingerIfInterrupted;
 - (void)sc_engine_restoreRingerAfterRecording;
@@ -653,6 +660,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         [self sc_engine_negotiateStabilizationForConnection:connection];
     }
     [self sc_engine_applyVideoStabilizationToOutput:output];
+    if (!self.movieOutput.isRecording) {
+        // 降档后 4K 时挂不上的全分辨率拍照输出，这时通常能挂上了
+        [self sc_engine_upgradePhotoOutputIfNeeded];
+    }
     AVCaptureVideoStabilizationMode active = connection.activeVideoStabilizationMode;
     if (active == AVCaptureVideoStabilizationModeOff && !self.movieOutput.isRecording) {
         // 上一次判定可能还没稳定，再强行协商一次再读
@@ -675,6 +686,121 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCDiagNote(@"stabilizationActive", name);
 }
 
+- (void)sc_engine_restabilizeAfterCameraSwitch:(NSInteger)attempt {
+    if (![self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+        return;
+    }
+    AVCaptureConnection *connection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
+    if (!connection || !connection.isVideoStabilizationSupported) {
+        if (attempt < 4) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           self.sessionQueue, ^{
+                [self sc_engine_restabilizeAfterCameraSwitch:attempt + 1];
+            });
+        }
+        return;
+    }
+    if (![self sc_engine_connection:connection
+             supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
+        [self sc_engine_negotiateStabilizationForConnection:connection];
+    }
+    [self sc_engine_applyVideoStabilizationToOutput:self.movieOutput];
+    AVCaptureVideoStabilizationMode active = connection.activeVideoStabilizationMode;
+    if (active == AVCaptureVideoStabilizationModeOff && attempt < 3) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+            [self sc_engine_restabilizeAfterCameraSwitch:attempt + 1];
+        });
+        return;
+    }
+    NSString *name = active == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
+                     : (active == AVCaptureVideoStabilizationModeStandard ? @"标准"
+                     : (active == AVCaptureVideoStabilizationModeAuto ? @"自动" : @"未生效"));
+    SCDiagNote(@"stabilizationActive", name);
+}
+
+- (void)sc_engine_upgradePhotoOutputIfNeeded {
+    if (![self sc_engine_cfgBool:@"photoDuringVideo" def:NO]) {
+        return;
+    }
+    if (self.movieOutput.isRecording || self.videoPhotoOutput || !self.session) {
+        return;
+    }
+    if (!self.videoStillOutput && !self.videoFrameOutput) {
+        return;
+    }
+    AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
+    [self.session beginConfiguration];
+    BOOL added = NO;
+    @try {
+        if ([self.session canAddOutput:photoOutput]) {
+            [self.session addOutput:photoOutput];
+            added = YES;
+        }
+    } @catch (NSException *exception) {
+    }
+    [self.session commitConfiguration];
+    if (added) {
+        self.videoPhotoOutput = photoOutput;
+        SCDiagNote(@"photoDuringVideoAttach", @"降档后已重挂全分辨率拍照输出");
+    }
+}
+
+- (void)sc_engine_restoreFormatForStabilizationOff {
+    if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+        return;
+    }
+    if (self.movieOutput.isRecording) {
+        return;
+    }
+    dispatch_async(self.sessionQueue, ^{
+        @try {
+            AVCaptureDevice *device = self.videoInput.device;
+            if (!device) {
+                self.stabCachedLongSide = 0;
+                return;
+            }
+            AVCaptureDeviceFormat *best = [self sc_engine_bestFormatForDevice:device];
+            if (best && best != device.activeFormat) {
+                [self sc_engine_applyVideoFormat:best toDevice:device];
+                SCDiagNote(@"stabilizationTier", @"防抖已关闭，画质/帧率恢复按设置");
+            }
+            for (AVCaptureConnection *connection in self.movieOutput.connections) {
+                if (connection.isVideoStabilizationSupported) {
+                    connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
+                }
+            }
+            self.stabCachedLongSide = 0;
+        } @catch (NSException *exception) {
+        }
+    });
+}
+
+- (AVCaptureDeviceFormat *)sc_engine_stabFormatForDevice:(AVCaptureDevice *)device
+                                               longSide:(NSInteger)longSide
+                                                    fps:(NSInteger)fps {
+    if (!device || longSide <= 0) {
+        return nil;
+    }
+    for (AVCaptureDeviceFormat *format in device.formats) {
+        CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+        if (MAX(dims.width, dims.height) != longSide) {
+            continue;
+        }
+        if (![self sc_engine_format:format supportsFPS:fps]) {
+            continue;
+        }
+        return format;
+    }
+    return nil;
+}
+
+- (NSString *)sc_engine_stabTierNameForFormat:(AVCaptureDeviceFormat *)format {
+    CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
+    NSInteger shortSide = MIN(dims.width, dims.height);
+    return shortSide >= 2000 ? @"4K" : (shortSide >= 1000 ? @"1080p" : (shortSide >= 700 ? @"720p" : @"480p"));
+}
+
 - (BOOL)sc_engine_negotiateStabilizationForConnection:(AVCaptureConnection *)connection {
     if (!connection || ![self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
         return NO;
@@ -690,95 +816,109 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (!device) {
         return NO;
     }
-    // 用户开了防抖就优先保住防抖：按「分辨率从大到小」扫一遍可用格式，
-    // 挑第一个该连接真正支持电影级防抖的组合（高帧率会挤掉防抖，统一先试 30 帧）
-    NSArray<AVCaptureDeviceFormat *> *formats = [device.formats
-        sortedArrayUsingComparator:^NSComparisonResult(AVCaptureDeviceFormat *a,
-                                                       AVCaptureDeviceFormat *b) {
-            CMVideoDimensions da = CMVideoFormatDescriptionGetDimensions(a.formatDescription);
-            CMVideoDimensions db = CMVideoFormatDescriptionGetDimensions(b.formatDescription);
-            NSInteger sa = MAX(da.width, da.height);
-            NSInteger sb = MAX(db.width, db.height);
-            if (sa == sb) {
-                return NSOrderedSame;
+    // 候选档位：上次成功的档位优先，其次当前档位@30，再逐级降到 1080p / 720p。
+    // 每级只试一次、总次数 ≤4、预算 0.6s——开录前不能被格式探测拖太久。
+    NSMutableArray<NSNumber *> *tiers = [NSMutableArray array];
+    if (self.stabCachedLongSide > 0) {
+        [tiers addObject:@(self.stabCachedLongSide)];
+    }
+    CMVideoDimensions current = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
+    NSInteger currentLong = MAX(current.width, current.height);
+    for (NSNumber *value in @[@(currentLong), @(1920), @(1280)]) {
+        NSInteger longSide = value.integerValue;
+        if (longSide < 960) {
+            continue;
+        }
+        BOOL duplicate = NO;
+        for (NSNumber *existing in tiers) {
+            if (existing.integerValue == longSide) {
+                duplicate = YES;
+                break;
             }
-            return sa > sb ? NSOrderedAscending : NSOrderedDescending;
-        }];
-    AVCaptureDeviceFormat *original = device.activeFormat;
-    NSInteger originalMin = 0;
-    NSInteger tried = 0;
-    BOOL ok = NO;
-    AVCaptureDeviceFormat *picked = nil;
-    NSInteger pickedFPS = 0;
+        }
+        if (duplicate) {
+            continue;
+        }
+        if (tiers.count >= 4) {
+            break;
+        }
+        [tiers addObject:@(longSide)];
+    }
+    if (tiers.count == 0) {
+        return NO;
+    }
+
     NSError *lockError = nil;
     if (![device lockForConfiguration:&lockError]) {
         return NO;
     }
+    AVCaptureDeviceFormat *original = device.activeFormat;
+    NSInteger originalFPS = [self sc_engine_currentFPSForDevice:device];
+    NSInteger tried = 0;
+    BOOL ok = NO;
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 0.6;
     @try {
-        originalMin = device.activeVideoMinFrameDuration.value > 0
-            ? (NSInteger)(device.activeVideoMinFrameDuration.timescale /
-                          MAX(1, device.activeVideoMinFrameDuration.value)) : 0;
-        for (AVCaptureDeviceFormat *format in formats) {
-            if (tried >= 16) {
+        for (NSNumber *tierValue in tiers) {
+            if (ok || tried >= 4 || CFAbsoluteTimeGetCurrent() > deadline) {
                 break;
             }
-            CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
-            NSInteger longSide = MAX(dims.width, dims.height);
-            if (longSide < 960) {
-                break;
-            }
-            NSInteger maxFPS = [self sc_engine_maxFPSForFormat:format];
-            if (maxFPS < 30) {
+            AVCaptureDeviceFormat *candidate = [self sc_engine_stabFormatForDevice:device
+                                                                          longSide:tierValue.integerValue
+                                                                               fps:30];
+            if (!candidate) {
                 continue;
             }
-            NSInteger candidateFPS = 30;
-            if (![self sc_engine_format:format supportsFPS:candidateFPS]) {
-                continue;
-            }
-            device.activeFormat = format;
-            CMTime duration = CMTimeMake(1, (int32_t)candidateFPS);
+            device.activeFormat = candidate;
+            CMTime duration = CMTimeMake(1, 30);
             device.activeVideoMinFrameDuration = duration;
             device.activeVideoMaxFrameDuration = duration;
             tried++;
             if ([self sc_engine_connection:connection
                      supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
                 ok = YES;
-                picked = format;
-                pickedFPS = candidateFPS;
+                self.stabCachedLongSide = tierValue.integerValue;
+                CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription);
+                NSString *tier = [self sc_engine_stabTierNameForFormat:candidate];
+                SCDiagNote(@"stabilizationTier",
+                           [NSString stringWithFormat:@"为保证防抖自动降到 %@@30", tier]);
+                SCDiagNote(@"actualFormat", [NSString stringWithFormat:@"%@@30", tier]);
+                SCDiagNote(@"actualFormatDetail",
+                           [NSString stringWithFormat:@"%dx%d 上限%ld帧", dims.width, dims.height,
+                            (long)[self sc_engine_maxFPSForFormat:candidate]]);
                 break;
             }
         }
-        if (!ok && original) {
-            device.activeFormat = original;
-            if (originalMin > 0) {
-                CMTime duration = CMTimeMake(1, (int32_t)originalMin);
-                device.activeVideoMinFrameDuration = duration;
-                device.activeVideoMaxFrameDuration = duration;
+        if (!ok) {
+            if (original) {
+                device.activeFormat = original;
+                if (originalFPS > 0) {
+                    CMTime duration = CMTimeMake(1, (int32_t)originalFPS);
+                    device.activeVideoMinFrameDuration = duration;
+                    device.activeVideoMaxFrameDuration = duration;
+                }
             }
+            self.stabCachedLongSide = 0;
         }
     } @catch (NSException *exception) {
     }
     [device unlockForConfiguration];
-
-    if (ok && picked) {
-        CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(picked.formatDescription);
-        NSInteger shortSide = MIN(dims.width, dims.height);
-        NSString *tier = shortSide >= 2000 ? @"4K"
-                         : (shortSide >= 1000 ? @"1080p"
-                         : (shortSide >= 700 ? @"720p" : @"480p"));
-        SCDiagNote(@"stabilizationDrop",
-                   [NSString stringWithFormat:@"为保证防抖已自动切到 %@@%ld", tier, (long)pickedFPS]);
-        SCDiagNote(@"actualFormat",
-                   [NSString stringWithFormat:@"%@@%ld", tier, (long)pickedFPS]);
-        SCDiagNote(@"actualFormatDetail",
-                   [NSString stringWithFormat:@"%dx%d 上限%ld帧", dims.width, dims.height,
-                    (long)[self sc_engine_maxFPSForFormat:picked]]);
-    }
     return ok;
 }
 
 - (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output {
     if (!output) {
+        return;
+    }
+    if (![self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+        // 开关关掉就彻底不接管：连接一律置 Off，避免残留上一段的防抖/降帧
+        for (AVCaptureConnection *connection in output.connections) {
+            @try {
+                if (connection.isVideoStabilizationSupported) {
+                    connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
+                }
+            } @catch (NSException *exception) {
+            }
+        }
         return;
     }
     for (AVCaptureConnection *connection in output.connections) {
@@ -1812,6 +1952,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 // 切摄像头后灯一定回到「关」，要亮请再按面板手电筒键
                 self.torchOnInRecording = NO;
                 [self sc_engine_disableTorchForDevice:device];
+                if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+                    // 换镜头后格式是按设置重挑的，防抖得重新协商，否则本段录像就没防抖了
+                    [self sc_engine_restabilizeAfterCameraSwitch:0];
+                }
                 SCDiagNote(@"switch", currentPosition == 1 ? @"录像中切到后置" : @"录像中切到前置");
                 [self sc_engine_fireHapticForEvent:currentPosition == 1 ? @"back" : @"front"];
             } else {
