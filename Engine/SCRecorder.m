@@ -127,6 +127,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_continueRecordingAfterCameraSwitch;
 - (void)sc_engine_cleanupPhotoSession;
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput;
+- (BOOL)sc_engine_ensureVideoPhotoOutput;
 - (void)sc_engine_innerCapturePhoto;
 - (void)sc_engine_innerStartVideo;
 - (void)sc_engine_innerStopVideo;
@@ -1362,8 +1363,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             SCDiagNote(@"photoFail", @"录像中拍照已关闭（可在设置里打开）");
             return;
         }
-        if (!self.videoPhotoOutput) {
-            SCDiagNote(@"photoFail", @"本次录像没有预挂照片输出，停录后重开一次录像即可");
+        if (!self.videoPhotoOutput && ![self sc_engine_ensureVideoPhotoOutput]) {
+            SCDiagNote(@"photoFail", @"录像会话挂不上照片输出（4K/防抖占满带宽，可降一档画质再录）");
             return;
         }
         [self sc_engine_firePhotoOutput:self.videoPhotoOutput];
@@ -1443,6 +1444,32 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 
     [self sc_engine_firePhotoOutput:photoOutput];
+}
+
+- (BOOL)sc_engine_ensureVideoPhotoOutput {
+    if (self.videoPhotoOutput) {
+        return YES;
+    }
+    AVCaptureSession *session = self.session;
+    if (!session.isRunning) {
+        return NO;
+    }
+    AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
+    @try {
+        [session beginConfiguration];
+        BOOL canAdd = [session canAddOutput:photoOutput];
+        if (canAdd) {
+            [session addOutput:photoOutput];
+            self.videoPhotoOutput = photoOutput;
+        }
+        [session commitConfiguration];
+        SCDiagNote(@"photoDuringVideoAttach",
+                   canAdd ? @"录像中补挂照片输出成功" : @"录像中补挂照片输出被拒");
+        return canAdd;
+    } @catch (NSException *exception) {
+        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂照片输出异常");
+        return NO;
+    }
 }
 
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput {

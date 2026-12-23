@@ -22,6 +22,14 @@
         [key isEqualToString:@"LastActionState"]) {
         return [self sc_recentOperationValueForKey:key];
     }
+    if ([key isEqualToString:@"StatusBarIndicatorOffsetX"] ||
+        [key isEqualToString:@"StatusBarIndicatorOffsetY"]) {
+        id raw = SCReadPreferences()[key];
+        double value = [raw isKindOfClass:[NSNumber class]]
+                           ? [raw doubleValue]
+                           : ([key hasSuffix:@"Y"] ? 0.05 : 0.5);
+        return @(lround(MAX(0.0, MIN(1.0, value)) * 1000.0));
+    }
     id v=SCReadPreferences()[key]; return v ?: s.properties[@"default"];
 }
 
@@ -118,6 +126,11 @@
 
 - (void)setPreferenceValue:(id)v specifier:(PSSpecifier *)s {
     NSString *key=s.properties[@"key"];
+    if ([key isEqualToString:@"StatusBarIndicatorOffsetX"] ||
+        [key isEqualToString:@"StatusBarIndicatorOffsetY"]) {
+        double permille = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 500.0;
+        v = @(MAX(0.0, MIN(1.0, permille / 1000.0)));
+    }
     SCWritePreference(key,v);
     NSString *n=s.properties[@"PostNotification"] ?: @"com.spark.SneakyCam";
     CFNotificationCenterRef dc=CFNotificationCenterGetDarwinNotifyCenter();
@@ -147,14 +160,15 @@
     double current = [prefs[key] isKindOfClass:[NSNumber class]]
                          ? [prefs[key] doubleValue]
                          : (key.length && [key hasSuffix:@"Y"] ? 0.05 : 0.5);
+    long permille = lround(MAX(0.0, MIN(1.0, current)) * 1000.0);
     UIAlertController *alert =
         [UIAlertController alertControllerWithTitle:title
-                                            message:@"输入 0 ~ 1 之间的小数，越小越靠左/上，0.5 为居中"
+                                            message:@"输入 0 ~ 1000 的整数，越小越靠左/上，500 为居中"
                                      preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.keyboardType = UIKeyboardTypeDecimalPad;
-        field.text = [NSString stringWithFormat:@"%.2f", current];
-        field.placeholder = @"0.00 ~ 1.00";
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.text = [NSString stringWithFormat:@"%ld", (long)permille];
+        field.placeholder = @"0 ~ 1000";
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -162,13 +176,14 @@
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction *action) {
         NSString *text = alert.textFields.firstObject.text ?: @"";
-        text = [text stringByReplacingOccurrencesOfString:@"," withString:@"."];
+        text = [text stringByReplacingOccurrencesOfString:@" " withString:@""];
+        text = [text stringByReplacingOccurrencesOfString:@"，" withString:@""];
         NSScanner *scanner = [NSScanner scannerWithString:text];
-        double value = 0;
-        if (![scanner scanDouble:&value] || !isfinite(value)) {
+        double permille = 0;
+        if (![scanner scanDouble:&permille] || !isfinite(permille)) {
             return;
         }
-        value = MAX(0.0, MIN(1.0, value));
+        double value = MAX(0.0, MIN(1000.0, permille)) / 1000.0;
         SCWritePreference(key, @(value));
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                             CFSTR("com.spark.SneakyCam"), NULL, NULL, YES);
@@ -186,7 +201,7 @@
         if ([specifier.properties[@"cell"] isEqualToString:@"PSSliderCell"] ||
             [specifier.properties[@"isSlider"] boolValue] ||
             [specifier propertyForKey:@"isSlider"]) {
-            [specifier setProperty:@(value) forKey:@"value"];
+            [specifier setProperty:@(lround(value * 1000.0)) forKey:@"value"];
             [self reloadSpecifier:specifier animated:NO];
         }
     }
@@ -301,6 +316,9 @@
         [text appendFormat:@"正在录制：%@\n", [self sc_liveRecording] ? @"是" : @"否"];
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
+        }
+        if (diag[@"photoDuringVideoAttach"]) {
+            [text appendFormat:@"录像拍照：%@\n", diag[@"photoDuringVideoAttach"]];
         }
         if (diag[@"photoFail"]) {
             [text appendFormat:@"最近拍照：失败（%@）\n", diag[@"photoFail"]];
