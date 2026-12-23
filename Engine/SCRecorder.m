@@ -560,7 +560,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (!output) {
         return;
     }
-    AVCaptureConnection *connection = output.connections.firstObject;
+    // 必须取视频连接：movieOutput 还有音频连接，取第一个会拿到音频，
+    // 它永远不支持防抖，于是 30 帧也会被误报成「实际未生效」
+    AVCaptureConnection *connection = [output connectionWithMediaType:AVMediaTypeVideo];
     if (!connection) {
         if (attempt < 4) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
@@ -611,7 +613,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             BOOL cinematicOK = [self sc_engine_connection:connection
                                     supportsStabilization:AVCaptureVideoStabilizationModeCinematic];
             NSInteger fpsNow = 0;
-            if (!cinematicOK) {
+            if (!cinematicOK && !self.session.isRunning) {
                 // 电影级防抖在高帧率下常被硬件排除（4K60 / 1080p240 等）。
                 // 用户开了防抖，就优先保住防抖：把帧率降到该格式仍支持电影级的那一档，
                 // 而不是拿着高帧率跑一个没有防抖的画面。
@@ -640,6 +642,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                                     SCDiagNote(@"stabilizationDrop",
                                                [NSString stringWithFormat:@"%ld 帧不支持电影级防抖，已降到 %ld 帧保住防抖",
                                                 (long)originalFPS, (long)candidate]);
+                                    // 降帧后把「实际录像」一并刷新，避免面板还写着原来的帧率
+                                    CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(
+                                        device.activeFormat.formatDescription);
+                                    NSInteger shortSide = MIN(dims.width, dims.height);
+                                    NSString *tier = shortSide >= 2000 ? @"4K"
+                                                     : (shortSide >= 1000 ? @"1080p"
+                                                     : (shortSide >= 700 ? @"720p" : @"480p"));
+                                    SCDiagNote(@"actualFormat",
+                                               [NSString stringWithFormat:@"%@@%ld", tier, (long)candidate]);
                                     fpsNow = candidate;
                                     break;
                                 }
@@ -1526,7 +1537,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         if (photoSession.isRunning) {
             [photoSession stopRunning];
         }
-        [self sc_engine_disableTorchForDevice:photoInput.device];
+        // 开关打开时手电筒归用户自己管，拍照收尾不要顺手关灯
+        if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+            [self sc_engine_disableTorchForDevice:photoInput.device];
+        }
     } @catch (NSException *exception) {
     }
 }

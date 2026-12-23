@@ -78,7 +78,7 @@ static void SCDiagClearNotes(NSArray<NSString *> *keys) {
 }
 
 extern "C" void SCDiagNote(NSString *key, NSString *value) {
-    if (!key) {
+    if (!key || !SCIsSpringBoardProcess()) {
         return;
     }
     NSString *text = value ?: @"";
@@ -123,6 +123,10 @@ static void SCScheduleDiagnostics(NSString *stage) {
 }
 
 static void SCDiagWriteNow(NSString *stage) {
+    // 诊断是 SpringBoard 的运行态快照；别的进程（通知守护进程）写进去会把面板搞乱
+    if (!SCIsSpringBoardProcess()) {
+        return;
+    }
     @try {
         SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
         NSMutableDictionary *info = [NSMutableDictionary dictionary];
@@ -450,6 +454,10 @@ static void SCDarwinNotification(CFNotificationCenterRef center,
                                  CFStringRef name,
                                  const void *object,
                                  CFDictionaryRef userInfo) {
+    // 只有 SpringBoard 才执行动作；守护进程里误触发会重复拍照/抢相机
+    if (!SCIsSpringBoardProcess()) {
+        return;
+    }
     NSString *note = (__bridge NSString *)name;
     if ([note hasSuffix:@"takephoto"]) {
         SCFirePhoto();
@@ -804,6 +812,22 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         } @catch (NSException *exception) {
         }
 
+        if (!isSpringBoard) {
+            // 通知提示音可能在通知守护进程里播（不在 SpringBoard 进程内），
+            // 这类进程只装最轻的播放器拦截，不碰相机、音量键、指示器等任何逻辑
+            NSString *processName = SCEngineProcessName();
+            if ([processName isEqualToString:@"usernotificationsd"] ||
+                [processName isEqualToString:@"bulletinboard"]) {
+                @try {
+                    SCInstallShutterMuteHook();
+                    SCInstallAlertPlayerHook();
+                    SCDiagNote(@"alertGate", @"通知守护进程提示音拦截已接管");
+                } @catch (NSException *exception) {
+                }
+            }
+            return;
+        }
+
         // 动作通知：CC 与设置页都只发这几条，进程内自己就能收
         @try {
             CFNotificationCenterRef darwin = CFNotificationCenterGetDarwinNotifyCenter();
@@ -821,22 +845,6 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
                                                 CFNotificationSuspensionBehaviorDeliverImmediately);
             }
         } @catch (NSException *exception) {
-        }
-
-        if (!isSpringBoard) {
-            // 通知提示音可能在通知守护进程里播（不在 SpringBoard 进程内），
-            // 这类进程只装最轻的播放器拦截，不碰相机、音量键、指示器等任何逻辑
-            NSString *processName = SCEngineProcessName();
-            if ([processName isEqualToString:@"usernotificationsd"] ||
-                [processName isEqualToString:@"bulletinboard"]) {
-                @try {
-                    SCInstallShutterMuteHook();
-                    SCInstallAlertPlayerHook();
-                    SCDiagNote(@"alertGate", @"通知守护进程提示音拦截已接管");
-                } @catch (NSException *exception) {
-                }
-            }
-            return;
         }
 
         // 锁屏事件：com.apple.springboard.lockcomplete（另留 lockstate 兼容）
