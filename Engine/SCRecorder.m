@@ -1724,9 +1724,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:useAudio] &&
                 [self sc_engine_tryStartOnce:0.35]) {
                 started = YES;
-                // AVCaptureSession 启动会重置提示音放行开关，起来后补设一次
+                // AVCaptureSession 启动会重置提示音放行开关：起来后立刻补，再在 0.3s/1.2s 各补一次，
+                // 盖住系统延迟重置的时机，避免「有时有铃声、有时没有」
                 if ([self sc_engine_cfgBool:@"allowRecordSounds" def:YES]) {
                     [self sc_engine_ensureHapticsAllowed];
+                    for (NSNumber *delay in @[@0.3, @1.2]) {
+                        dispatch_after(
+                            dispatch_time(DISPATCH_TIME_NOW,
+                                          (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                            dispatch_get_main_queue(), ^{
+                                if ([[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording]) {
+                                    [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_ensureHapticsAllowed];
+                                }
+                            });
+                    }
                 }
                 self.stickyTierPreset = preset;
                 self.stickyTierQuality = quality;

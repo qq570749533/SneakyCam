@@ -155,13 +155,53 @@ static void SCDiagWriteNow(NSString *stage) {
 // 只在我们拍照后的几秒窗内静音，避免影响系统相机和别的 App
 static double SCMuteShutterUntil = 0;
 static void (*SCOriginalPlaySystemSound)(SystemSoundID);
+static void (*SCOriginalPlaySystemSoundWithCompletion)(SystemSoundID, void (^)(void));
+
+// 录像中、且「允许录像中铃声」关掉时，把系统提示音一并压掉，
+// 否则系统在不同时序下会时响时不响，开关看起来像没生效
+static BOOL SCRecordingMutesAlerts(void) {
+    @try {
+        SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
+        if ([config sc_engine_boolForKey:@"allowRecordSounds" defaultValue:YES]) {
+            return NO;
+        }
+        return [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording];
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
+static BOOL SCShouldSwallowSystemSound(SystemSoundID soundID) {
+    if (soundID == 1108) {
+        return NO;   // 快门音由拍照静音窗单独处理
+    }
+    if (soundID == 1519) {
+        return NO;   // 我们自己的开关反馈音
+    }
+    return SCRecordingMutesAlerts();
+}
 
 static void SCPlaySystemSound(SystemSoundID soundID) {
     if (soundID == 1108 && SCMuteShutterUntil > 0 && CACurrentMediaTime() < SCMuteShutterUntil) {
         return;
     }
+    if (SCShouldSwallowSystemSound(soundID)) {
+        return;
+    }
     if (SCOriginalPlaySystemSound) {
         SCOriginalPlaySystemSound(soundID);
+    }
+}
+
+static void SCPlaySystemSoundWithCompletion(SystemSoundID soundID, void (^completion)(void)) {
+    if (SCShouldSwallowSystemSound(soundID)) {
+        if (completion) {
+            completion();
+        }
+        return;
+    }
+    if (SCOriginalPlaySystemSoundWithCompletion) {
+        SCOriginalPlaySystemSoundWithCompletion(soundID, completion);
     }
 }
 
@@ -178,6 +218,14 @@ static void SCInstallShutterMuteHook(void) {
     hookFunction((void *)AudioServicesPlaySystemSound,
                  (void *)SCPlaySystemSound,
                  (void **)&SCOriginalPlaySystemSound);
+    // 通知/提示音还有一条带 completion 的播放口，一起接管才能保证开关确定生效
+    void *withCompletion = dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSoundWithCompletion");
+    if (withCompletion) {
+        hookFunction(withCompletion,
+                     (void *)SCPlaySystemSoundWithCompletion,
+                     (void **)&SCOriginalPlaySystemSoundWithCompletion);
+        SCDiagNote(@"alertGate", @"提示音拦截已接管");
+    }
 }
 
 #pragma mark - 动作分发
