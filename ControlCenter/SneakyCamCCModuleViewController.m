@@ -1,3 +1,4 @@
+#import <dlfcn.h>
 #import "SneakyCamCCModule.h"
 #import "../SCPaths.h"
 #import <notify.h>
@@ -52,6 +53,7 @@ static NSDictionary *SCPrefsCached(void) {
 @property(nonatomic,strong) UIImageView *torchGlyph;
 @property(nonatomic,strong) UILabel *torchLabel;
 @property(nonatomic,assign) BOOL torchActive;
+@property(nonatomic,strong) NSTimer *syncTimer;
 @property(nonatomic,strong) UIButton *masterButton;
 @property(nonatomic,strong) UIImageView *masterGlyph;
 @property(nonatomic,strong) UILabel *masterLabel;
@@ -190,8 +192,39 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     [_masterButton addSubview:_masterLabel];
 }
 
-- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated];[self refreshState];[self.view setNeedsLayout]; }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self sc_syncVideoState];
+    self.torchActive = SCTorchEngineOn();
+    [self refreshState];
+    [self.view setNeedsLayout];
+    [self sc_stopSyncTimer];
+    self.syncTimer = [NSTimer scheduledTimerWithTimeInterval:0.4
+                                                      target:self
+                                                    selector:@selector(sc_syncTick:)
+                                                    userInfo:nil
+                                                     repeats:YES];
+}
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];[self.view setNeedsLayout]; }
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self sc_stopSyncTimer];
+}
+
+- (void)sc_stopSyncTimer {
+    [self.syncTimer invalidate];
+    self.syncTimer = nil;
+}
+
+- (void)sc_syncTick:(NSTimer *)timer {
+    BOOL wasVideo = self.videoActive, wasTorch = self.torchActive;
+    [self sc_syncVideoState];
+    self.torchActive = SCTorchEngineOn();
+    if (wasVideo != self.videoActive || wasTorch != self.torchActive) {
+        [self refreshState];
+    }
+}
 
 #pragma mark - 动作高亮
 
@@ -221,8 +254,8 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     BOOL wasActive = self.videoActive;
     self.videoActive = [state[@"video"] boolValue];
     if (wasActive && !self.videoActive) {
-        // 录像结束，引擎会把手电筒关掉，这里同步灭掉高亮
-        self.torchActive = NO;
+        // 录像结束引擎一律关灯
+        self.torchActive = SCTorchEngineOn();
     }
 }
 
@@ -280,6 +313,7 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     _photoButton.hidden = compact;
     _videoButton.hidden = compact;
     _masterButton.hidden = compact;
+    _torchButton.hidden = compact;
 
     if (compact) {
         CGFloat icon = 24.0, titleH = 15.0, stateH = 12.0, gap = 2.0;
@@ -295,8 +329,7 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
         return;
     }
 
-    // 三键并排居中、间距一致，且三块边框尺寸完全相同：拍照 | 总开关 | 录像
-    // 三颗正圆等距居中：拍照 | 总开关 | 录像
+    // 四颗正圆等距居中：总开关 | 拍照 | 录像 | 手电筒
     CGFloat gap = 8.0;
     CGFloat side = MAX(38.0, floor((h - 12.0) * 0.75));
     side = MIN(side, floor((w - gap * 3.0 - 14.0) / 4.0));
@@ -305,10 +338,10 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     CGFloat top = floor((h - side) / 2.0);
     CGFloat radius = side / 2.0;
 
-    _photoButton.frame = CGRectMake(startX, top, side, side);
-    _videoButton.frame = CGRectMake(startX + side + gap, top, side, side);
-    _torchButton.frame = CGRectMake(startX + (side + gap) * 2.0, top, side, side);
-    _masterButton.frame = CGRectMake(startX + (side + gap) * 3.0, top, side, side);
+    _masterButton.frame = CGRectMake(startX, top, side, side);
+    _photoButton.frame = CGRectMake(startX + side + gap, top, side, side);
+    _videoButton.frame = CGRectMake(startX + (side + gap) * 2.0, top, side, side);
+    _torchButton.frame = CGRectMake(startX + (side + gap) * 3.0, top, side, side);
     _photoButton.layer.cornerRadius = radius;
     _videoButton.layer.cornerRadius = radius;
     _torchButton.layer.cornerRadius = radius;
@@ -317,6 +350,18 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     [self layoutCardGlyph:_videoGlyph label:_videoLabel inCard:_videoButton];
     [self layoutCardGlyph:_torchGlyph label:_torchLabel inCard:_torchButton];
     [self layoutCardGlyph:_masterGlyph label:_masterLabel inCard:_masterButton];
+}
+
+#pragma mark - 手电筒真实状态
+
+// 面板和引擎在同一个进程里，直接取引擎的灯状态，避免本地猜
+static BOOL SCTorchEngineOn(void) {
+    static BOOL (*fn)(void) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fn = (BOOL (*)(void))dlsym(RTLD_DEFAULT, "sc_engine_recordingTorchOn");
+    });
+    return fn ? fn() : NO;
 }
 
 #pragma mark - 状态
@@ -367,10 +412,21 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
         [self refreshState];
         return;
     }
-    self.torchActive = !self.torchActive;
     AudioServicesPlaySystemSound(1519);
     notify_post(kSCActionTorch.UTF8String);
+    self.torchActive = !SCTorchEngineOn();
     [self refreshState];
+    // 引擎真正点灯/关灯有几十到几百毫秒延迟，回读几次把状态对上
+    for (NSNumber *delay in @[@0.15, @0.45, @1.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BOOL on = SCTorchEngineOn();
+            if (on != self.torchActive) {
+                self.torchActive = on;
+                [self refreshState];
+            }
+        });
+    }
 }
 
 - (void)toggle:(id)sender {

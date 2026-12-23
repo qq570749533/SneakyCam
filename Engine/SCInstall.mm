@@ -930,6 +930,7 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         }
 
 
+        SCDiagNote(@"pluginVersion", SC_PLUGIN_VERSION);
         SCDiagInstalled = YES;
         SCScheduleDiagnostics(@"install");
     }

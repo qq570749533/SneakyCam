@@ -336,7 +336,7 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
-        [text appendFormat:@"插件版本：%@\n", SC_PLUGIN_VERSION];
+        [text appendFormat:@"插件版本：%@\n", diag[@"pluginVersion"] ?: SC_PLUGIN_VERSION];
         if (diag[@"torchHook"]) {
             [text appendFormat:@"手电筒接管：%@\n", diag[@"torchHook"]];
         }

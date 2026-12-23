@@ -113,6 +113,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_applyTorchToDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_applyTorchForRecording;
+- (BOOL)sc_engine_recordingTorchOn;
 - (BOOL)sc_engine_activateAudioSessionForRecording:(BOOL)playAndRecord;
 - (void)sc_engine_deactivateAudioSessionIfIdle;
 - (BOOL)sc_engine_setupSessionWithMovieOutput:(BOOL)withMovieOutput recordAudio:(BOOL)recordAudio;
@@ -868,6 +869,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCDiagNote(@"ringerMute", @"上次录像异常退出，响铃音量已恢复");
 }
 
+- (BOOL)sc_engine_recordingTorchOn {
+    if (!self.sc_engine_isVideoRecording) {
+        return NO;
+    }
+    AVCaptureDevice *device = self.videoInput.device;
+    return device && device.hasTorch && device.torchMode != AVCaptureTorchModeOff;
+}
+
 - (BOOL)sc_engine_toggleRecordingTorch {
     if (!self.sc_engine_isVideoRecording) {
         SCDiagNote(@"torchVideo", @"没在录像，手电筒按钮不处理");
@@ -949,47 +958,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (void)sc_engine_applyTorchForRecording {
+    // 录像不自动开灯：灯只由控制中心展开面板的手电筒键手动控制
+    if (self.torchOnInRecording) {
+        return;
+    }
     AVCaptureDevice *device = self.videoInput.device;
-    if (!device || !device.hasTorch || device.position != AVCaptureDevicePositionBack) {
-        if (device) {
-            SCDiagNote(@"torchVideo", @"当前摄像头没有手电筒");
-        }
-        return;
-    }
-    if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+    if (device && device.hasTorch && device.position == AVCaptureDevicePositionBack &&
+        ![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
         SCDiagNote(@"torchVideo", @"开关未开启（录像不影响手电筒）");
-        return;
     }
-    if (device.torchMode != AVCaptureTorchModeOff) {
-        // 录像过程中用户自己开过灯，记住这个意愿
-        self.torchWasOnBeforeRecord = YES;
-    }
-    if (!self.torchWasOnBeforeRecord) {
-        // 用户没自己开灯就绝不影响灯的状态
-        return;
-    }
-    NSError *error = nil;
-    if (![device lockForConfiguration:&error]) {
-        SCDiagNote(@"torchVideo", @"手电筒加锁失败");
-        return;
-    }
-    @try {
-        if (![device isTorchModeSupported:AVCaptureTorchModeOn]) {
-            SCDiagNote(@"torchVideo", @"当前档位不支持手电筒（帧率过高时会这样）");
-            [device unlockForConfiguration];
-            return;
-        }
-        double level = [self sc_engine_cfgDouble:@"torchLevel" def:0.5];
-        float torchLevel = (level > 0.05 && level <= 1.0) ? (float)level : 0.5f;
-        if ([device setTorchModeOnWithLevel:torchLevel error:&error]) {
-            SCDiagNote(@"torchVideo", @"录像前手电筒开着，已保持");
-        } else {
-            SCDiagNote(@"torchVideo",
-                       [NSString stringWithFormat:@"打开失败 %@", error.localizedDescription ?: @"?"]);
-        }
-    } @catch (NSException *exception) {
-    }
-    [device unlockForConfiguration];
 }
 
 - (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device {
@@ -1148,9 +1125,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 
     [self sc_engine_applyVideoFormat:format toDevice:device];
-    // 只记住用户「自己开着灯」这个状态，不主动点灯
-    self.torchWasOnBeforeRecord = device.hasTorch && device.torchMode != AVCaptureTorchModeOff;
-    [self sc_engine_applyTorchToDevice:device];
+    // 每段录像都从「灯关」开始：不继承上一段，也不自动点亮
+    self.torchOnInRecording = NO;
+    self.torchWasOnBeforeRecord = NO;
+    [self sc_engine_disableTorchForDevice:device];
     if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
         [self sc_engine_applyVideoStabilizationToOutput:self.movieOutput];
     }
@@ -1171,9 +1149,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         if (self.session.isRunning) {
             [self.session stopRunning];
         }
-        if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
-            [self sc_engine_disableTorchForDevice:self.videoInput.device];
-        }
+        self.torchOnInRecording = NO;
+        self.torchWasOnBeforeRecord = NO;
+        [self sc_engine_disableTorchForDevice:self.videoInput.device];
     } @catch (NSException *exception) {
     }
     [self sc_engine_restoreRingerAfterRecording];
@@ -1650,8 +1628,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
                 AVCaptureDeviceFormat *format = [self sc_engine_bestFormatForDevice:device];
                 [self sc_engine_applyVideoFormat:format toDevice:device];
-                [self sc_engine_applyTorchToDevice:device];
-                [self sc_engine_applyTorchForRecording];
+                // 切摄像头后灯一定回到「关」，要亮请再按面板手电筒键
+                self.torchOnInRecording = NO;
+                [self sc_engine_disableTorchForDevice:device];
                 SCDiagNote(@"switch", currentPosition == 1 ? @"录像中切到后置" : @"录像中切到前置");
                 [self sc_engine_fireHapticForEvent:currentPosition == 1 ? @"back" : @"front"];
             } else {
@@ -2275,14 +2254,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
     self.sc_engine_isVideoRecording = NO;
     self.pendingCameraSwitch = NO;
-    // 开关打开时手电筒交给用户自己控制，停止录像不再强制关灯
-    if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
-        [self sc_engine_disableTorchForDevice:self.videoInput.device];
-    }
-    if (self.torchOnInRecording) {
-        [self sc_engine_setRecordingTorchLevel:0.0f];
-        self.torchOnInRecording = NO;
-    }
+    // 停止录像一律关灯并复位，保证关闭录像后手电筒可正常再开
+    self.torchOnInRecording = NO;
+    self.torchWasOnBeforeRecord = NO;
+    [self sc_engine_disableTorchForDevice:self.videoInput.device];
     [self sc_engine_restoreRingerAfterRecording];
     if (self.movieOutput.isRecording) {
         [self.movieOutput stopRecording];
@@ -2514,3 +2489,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 @end
+
+// 供控制中心展开面板读真实手电筒状态（同进程内直接调用）
+BOOL sc_engine_recordingTorchOn(void) {
+    SCEngineRecorder *recorder = [SCEngineRecorder sc_engine_sharedRecorder];
+    return recorder ? [recorder sc_engine_recordingTorchOn] : NO;
+}
