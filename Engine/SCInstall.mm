@@ -794,10 +794,37 @@ static void SCPreferencesChanged(CFNotificationCenterRef center,
         // 防抖开关关掉后立刻把画质/帧率还回去，不用等下一段录像
         [[SCEngineConfig sc_engine_shared] sc_engine_reload];
         SCDiagNote(@"pluginVersion", SC_PLUGIN_VERSION);
+        // 记下「设置确实送到了 SpringBoard」和下发的开关值，排查开关不生效时看这一行
+        NSDateFormatter *diagFormatter = [[NSDateFormatter alloc] init];
+        diagFormatter.dateFormat = @"HH:mm:ss";
+        SCDiagNote(@"prefsEvent",
+                   [NSString stringWithFormat:@"%@ 收到设置变更 视频防抖=%@",
+                    [diagFormatter stringFromDate:[NSDate date]],
+                    [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_stabilizationEnabled] ? @"开" : @"关"]);
         [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_restoreFormatForStabilizationOff];
         SCScheduleDiagnostics(@"prefs-changed");
     } @catch (NSException *exception) {
     }
+}
+
+#pragma mark - 诊断刷新
+
+static void SCDiagnosticsRefreshRequested(CFNotificationCenterRef center,
+                                          void *observer,
+                                          CFStringRef name,
+                                          const void *object,
+                                          CFDictionaryRef userInfo) {
+    if (!SCIsSpringBoardProcess()) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            [[SCEngineConfig sc_engine_shared] sc_engine_reload];
+            [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_refreshLiveDiagnostics];
+            SCDiagWriteNow(@"diag-refresh");
+        } @catch (NSException *exception) {
+        }
+    });
 }
 
 #pragma mark - 安装
@@ -818,6 +845,12 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
                                                 NULL,
                                                 CFNotificationSuspensionBehaviorDeliverImmediately);
             }
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                            NULL,
+                                            SCDiagnosticsRefreshRequested,
+                                            CFSTR("com.spark.SneakyCam.diagrefresh"),
+                                            NULL,
+                                            CFNotificationSuspensionBehaviorDeliverImmediately);
         } @catch (NSException *exception) {
         }
 

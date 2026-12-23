@@ -276,6 +276,11 @@ static void SCPrefsCacheInvalidate(void) {
 #pragma mark - 诊断
 
 - (void)showDiagnostics:(PSSpecifier *)specifier {
+    // 先让 SpringBoard 把「此刻」的真实防抖状态写进诊断文件，再读，
+    // 否则面板里永远是上一段录像开始时的旧值（关开关后看着就「没变化」）
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.spark.SneakyCam.diagrefresh"), NULL, NULL, YES);
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
     NSDictionary *prefs = SCPrefsCached();
     NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
 
@@ -367,6 +372,15 @@ static void SCPrefsCacheInvalidate(void) {
                 stab = [NSString stringWithFormat:@"%@\n%@", stab, diag[@"stabilizationRaw"]];
             }
             [text appendFormat:@"视频防抖：%@\n", stab];
+        }
+        if (diag[@"stabilizationPref"]) {
+            [text appendFormat:@"防抖开关（进程读到）：%@\n", diag[@"stabilizationPref"]];
+        }
+        if (diag[@"stabilizationLive"]) {
+            [text appendFormat:@"防抖实时：%@\n", diag[@"stabilizationLive"]];
+        }
+        if (diag[@"prefsEvent"]) {
+            [text appendFormat:@"最近设置变更：%@\n", diag[@"prefsEvent"]];
         }
         if (diag[@"ringerMute"]) {
             [text appendFormat:@"响铃处理：%@\n", diag[@"ringerMute"]];
