@@ -705,7 +705,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             return sa > sb ? NSOrderedAscending : NSOrderedDescending;
         }];
     AVCaptureDeviceFormat *original = device.activeFormat;
-    NSInteger originalMin = 0, originalMax = 0;
+    NSInteger originalMin = 0;
     NSInteger tried = 0;
     BOOL ok = NO;
     AVCaptureDeviceFormat *picked = nil;
@@ -718,7 +718,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         originalMin = device.activeVideoMinFrameDuration.value > 0
             ? (NSInteger)(device.activeVideoMinFrameDuration.timescale /
                           MAX(1, device.activeVideoMinFrameDuration.value)) : 0;
-        originalMax = originalMin;
         for (AVCaptureDeviceFormat *format in formats) {
             if (tried >= 16) {
                 break;
