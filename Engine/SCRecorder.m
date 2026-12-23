@@ -855,7 +855,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
         return;
     }
+    // 关开关就要立刻见到效果：连接层关防抖在录制中也允许，先做这一步
+    [self sc_engine_applyVideoStabilizationToOutput:self.movieOutput];
+    self.stabilizationPresetMode = NO;
     if (self.movieOutput.isRecording) {
+        // 正在录：画质/会话结构不动，等这段录完再按设置重挑
+        SCDiagNote(@"stabilizationTier", @"已关防抖（录制中先不动画质，下段生效）");
         return;
     }
     dispatch_async(self.sessionQueue, ^{
@@ -868,22 +873,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             if ([self.session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
                 self.session.sessionPreset = AVCaptureSessionPresetInputPriority;
             }
-            self.stabilizationPresetMode = NO;
             AVCaptureDeviceFormat *best = [self sc_engine_bestFormatForDevice:device];
             if (best && best != device.activeFormat) {
                 [self sc_engine_applyVideoFormat:best toDevice:device];
                 SCDiagNote(@"stabilizationTier", @"防抖已关闭，画质/帧率恢复按设置");
             }
-            for (AVCaptureConnection *connection in self.movieOutput.connections) {
-                if ([connection respondsToSelector:@selector(setEnablesVideoStabilizationWhenAvailable:)]) {
-                    [(id)connection setEnablesVideoStabilizationWhenAvailable:NO];
-                }
-                if (connection.isVideoStabilizationSupported) {
-                    connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
-                }
-            }
-            SCDiagNote(@"stabilization", @"已关闭");
-            SCDiagNote(@"stabilizationActive", @"已关闭");
+            [self sc_engine_applyVideoStabilizationToOutput:self.movieOutput];
             self.stabCachedLongSide = 0;
         } @catch (NSException *exception) {
         }
