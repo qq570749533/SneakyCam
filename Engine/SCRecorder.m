@@ -1449,7 +1449,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 }
 
-#pragma mark - 响铃音量（关铃声的确定性兜底）
+#pragma mark - 响铃音量（已不再改动，只留一次性补偿）
 
 - (id)sc_engine_systemController {
     Class controllerClass = NSClassFromString(@"AVSystemController");

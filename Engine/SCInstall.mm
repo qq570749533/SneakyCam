@@ -156,12 +156,11 @@ static void SCDiagWriteNow(NSString *stage) {
 #pragma mark - 快门音
 
 // 系统快门音是进程内 AudioServicesPlaySystemSound(1108) 播的；
-// 只在我们拍照后的几秒窗内静音，避免影响系统相机和别的 App
+// 只在我们自己拍照后的几秒窗内静音，避免影响系统相机和别的 App。
+// 录像期间不做任何静音、不碰系统音量（「录像中允许混音」开关只管混音）。
 static double SCMuteShutterUntil = 0;
 static void (*SCOriginalPlaySystemSound)(SystemSoundID);
 static void (*SCOriginalPlaySystemSoundWithCompletion)(SystemSoundID, void (^)(void));
-static void (*SCOriginalPlayAlertSound)(SystemSoundID);
-static void (*SCOriginalPlayAlertSoundWithCompletion)(SystemSoundID, void (^)(void));
 
 // 录像全程不静音、不压音量，只保留「我们自己拍照那几秒」的快门音静音窗
 static void SCPlaySystemSound(SystemSoundID soundID) {
@@ -181,20 +180,6 @@ static void SCPlaySystemSoundWithCompletion(SystemSoundID soundID, void (^comple
     }
 }
 
-static void SCPlayAlertSound(SystemSoundID soundID) {
-    if (SCOriginalPlayAlertSound) {
-        SCOriginalPlayAlertSound(soundID);
-    }
-}
-
-static void SCPlayAlertSoundWithCompletion(SystemSoundID soundID, void (^completion)(void)) {
-    if (SCOriginalPlayAlertSoundWithCompletion) {
-        SCOriginalPlayAlertSoundWithCompletion(soundID, completion);
-    } else if (completion) {
-        completion();
-    }
-}
-
 static void SCInstallShutterMuteHook(void) {
     if (SCOriginalPlaySystemSound) {
         return;
@@ -208,24 +193,14 @@ static void SCInstallShutterMuteHook(void) {
     hookFunction((void *)AudioServicesPlaySystemSound,
                  (void *)SCPlaySystemSound,
                  (void **)&SCOriginalPlaySystemSound);
-    // 通知/提示音还有一条带 completion 的播放口，一起接管才能保证开关确定生效
+    // 只留快门音这一条口：提示音不再拦截，alert 两条口也没有任何处理逻辑
     void *withCompletion = dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSoundWithCompletion");
     if (withCompletion) {
         hookFunction(withCompletion,
                      (void *)SCPlaySystemSoundWithCompletion,
                      (void **)&SCOriginalPlaySystemSoundWithCompletion);
     }
-    void *alertSound = dlsym(RTLD_DEFAULT, "AudioServicesPlayAlertSound");
-    if (alertSound) {
-        hookFunction(alertSound, (void *)SCPlayAlertSound, (void **)&SCOriginalPlayAlertSound);
-    }
-    void *alertWithCompletion = dlsym(RTLD_DEFAULT, "AudioServicesPlayAlertSoundWithCompletion");
-    if (alertWithCompletion) {
-        hookFunction(alertWithCompletion,
-                     (void *)SCPlayAlertSoundWithCompletion,
-                     (void **)&SCOriginalPlayAlertSoundWithCompletion);
-    }
-    SCDiagNote(@"alertGate", @"快门音静音窗已接管（不再拦提示音）");
+    SCDiagNote(@"shutterGate", @"快门音静音窗已接管");
 }
 
 #pragma mark - 动作分发
