@@ -625,8 +625,11 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
     }
 
+    BOOL allowSounds = [self sc_engine_cfgBool:@"allowRecordSounds" def:YES];
     // 系统提示音放行必须在会话激活前后各设一次：AVCaptureSession 启动时会重置这个开关
-    [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
+    if (allowSounds) {
+        [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
+    }
 
     NSError *categoryError = nil;
     [audioSession setCategory:category withOptions:options error:&categoryError];
@@ -634,16 +637,31 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"分类设置失败 %@", categoryError.localizedDescription ?: @"?"]);
         return NO;
     }
+    // 和系统相机同款：录像用 VideoRecording 模式，系统提示音与震动才会被当成「允许」
+    NSError *modeError = nil;
+    if (allowSounds && playAndRecord) {
+        if (![audioSession setMode:AVAudioSessionModeVideoRecording error:&modeError]) {
+            modeError = nil;
+        }
+    }
     NSError *hapticsError = nil;
-    BOOL hapticsOK = [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:&hapticsError];
+    BOOL hapticsOK = allowSounds
+        ? [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:&hapticsError]
+        : NO;
     NSError *activeError = nil;
     BOOL activated = [audioSession setActive:YES error:&activeError];
     // 激活后再补一次，保证提示音与震动不被录音会话吞掉
-    [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
-    SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"%@ 混音%@ 提示音%@",
+    if (allowSounds) {
+        [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
+        // 录音会把输出顶到听筒，提示音就变成「有但听不见」；强制走扬声器
+        if (playAndRecord) {
+            [audioSession overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:nil];
+        }
+    }
+    SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"%@ 混音开 模式%@ 提示音%@",
                                playAndRecord ? @"录+放" : @"仅录",
-                               @"开",
-                               hapticsOK ? @"开" : @"关"]);
+                               (allowSounds && playAndRecord) ? @"录像" : @"默认",
+                               allowSounds ? (hapticsOK ? @"开" : @"被系统拒绝") : @"已关闭"]);
     // 提示音开关失败不再拖垮整条录像链路（之前会直接判会话搭建失败，退化成无声录像）
     return activated && activeError == nil;
 }
@@ -1707,7 +1725,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 [self sc_engine_tryStartOnce:0.35]) {
                 started = YES;
                 // AVCaptureSession 启动会重置提示音放行开关，起来后补设一次
-                [self sc_engine_ensureHapticsAllowed];
+                if ([self sc_engine_cfgBool:@"allowRecordSounds" def:YES]) {
+                    [self sc_engine_ensureHapticsAllowed];
+                }
                 self.stickyTierPreset = preset;
                 self.stickyTierQuality = quality;
                 SCDiagNote(@"videoTier", [NSString stringWithFormat:@"%@%@",
