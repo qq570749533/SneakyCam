@@ -280,9 +280,10 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     }
     UIColor *warm = [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0];
     UIColor *ink = [UIColor colorWithWhite:0.10 alpha:1.0];
+    // 底色与图标/文字颜色都不随总开关状态变化，避免面板出现轻微明暗差
     card.backgroundColor = active ? warm : [UIColor colorWithWhite:1.0 alpha:0.14];
-    glyph.tintColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
-    label.textColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:enabled ? 0.95 : 0.70];
+    glyph.tintColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:0.92];
+    label.textColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:0.92];
 }
 
 #pragma mark - 布局
@@ -530,10 +531,10 @@ static BOOL SCTorchEngineOn(void) {
         ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]
         : [UIColor colorWithWhite:1.0 alpha:0.14];
     _masterGlyph.tintColor = enabled ? [UIColor colorWithWhite:0.10 alpha:1.0]
-                                     : [UIColor colorWithWhite:1.0 alpha:0.70];
+                                     : [UIColor colorWithWhite:1.0 alpha:0.92];
     _masterLabel.text = @"总开关";
     _masterLabel.textColor = enabled ? [UIColor colorWithWhite:0.10 alpha:1.0]
-                                     : [UIColor colorWithWhite:1.0 alpha:0.70];
+                                     : [UIColor colorWithWhite:1.0 alpha:0.92];
 }
 
 #pragma mark - CC 展开
