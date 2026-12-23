@@ -1647,20 +1647,18 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     AVAudioSessionCategory category =
         playAndRecord ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryRecord;
-    BOOL allowSounds = [self sc_engine_cfgBool:@"allowRecordSounds" def:YES];
-    // 开关打开才允许混音：混音后其他 App 与系统的提示音才能同时播出；
-    // 关闭时故意独占音频通道，系统提示音必然被压掉（这是系统保证的行为，不靠拦截）
+    // 开关只管一件事：要不要和其他 App/系统提示音混音。
+    // 任何情况下都不静音、不压铃声音量。
+    BOOL allowMix = [self sc_engine_cfgBool:@"allowRecordSounds" def:YES];
     AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetooth;
-    if (allowSounds) {
+    if (allowMix) {
         options |= AVAudioSessionCategoryOptionMixWithOthers;
     }
     if (playAndRecord) {
         options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
     }
-    // 系统提示音放行必须在会话激活前后各设一次：AVCaptureSession 启动时会重置这个开关
-    if (allowSounds) {
-        [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
-    }
+    // 提示音/震动放行必须在会话激活前后各设一次：AVCaptureSession 启动时会重置这个开关
+    [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
 
     NSError *categoryError = nil;
     [audioSession setCategory:category withOptions:options error:&categoryError];
@@ -1670,31 +1668,27 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
     // 和系统相机同款：录像用 VideoRecording 模式，系统提示音与震动才会被当成「允许」
     NSError *modeError = nil;
-    if (allowSounds && playAndRecord) {
+    if (playAndRecord) {
         if (![audioSession setMode:AVAudioSessionModeVideoRecording error:&modeError]) {
             modeError = nil;
         }
     }
     NSError *hapticsError = nil;
-    BOOL hapticsOK = allowSounds
-        ? [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:&hapticsError]
-        : NO;
+    BOOL hapticsOK = [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:&hapticsError];
     NSError *activeError = nil;
     BOOL activated = [audioSession setActive:YES error:&activeError];
     // 激活后再补一次，保证提示音与震动不被录音会话吞掉
-    if (allowSounds) {
-        [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
-        // 录音会把输出顶到听筒，提示音就变成「有但听不见」；强制走扬声器
-        if (playAndRecord) {
-            [audioSession overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:nil];
-        }
+    [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
+    // 录音会把输出顶到听筒，提示音就变成「有但听不见」；强制走扬声器
+    if (playAndRecord) {
+        [audioSession overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:nil];
     }
     SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"%@ 混音%@ 模式%@ 提示音%@",
                                playAndRecord ? @"录+放" : @"仅录",
-                               allowSounds ? @"开" : @"关(独占)",
-                               (allowSounds && playAndRecord) ? @"录像" : @"默认",
-                               allowSounds ? (hapticsOK ? @"开" : @"被系统拒绝") : @"已关闭"]);
-    // 提示音开关失败不再拖垮整条录像链路（之前会直接判会话搭建失败，退化成无声录像）
+                               allowMix ? @"开" : @"关(独占)",
+                               playAndRecord ? @"录像" : @"默认",
+                               hapticsOK ? @"开" : @"被系统拒绝"]);
+    // 提示音放行失败不再拖垮整条录像链路
     return activated && activeError == nil;
 }
 
@@ -3080,7 +3074,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 started = YES;
                 // AVCaptureSession 启动会重置提示音放行开关：起来后立刻补，再在 0.3s/1.2s 各补一次，
                 // 盖住系统延迟重置的时机，避免「有时有铃声、有时没有」
-                if ([self sc_engine_cfgBool:@"allowRecordSounds" def:YES]) {
+                {
                     [self sc_engine_ensureHapticsAllowed];
                     for (NSNumber *delay in @[@0.3, @1.2]) {
                         dispatch_after(

@@ -163,60 +163,9 @@ static void (*SCOriginalPlaySystemSoundWithCompletion)(SystemSoundID, void (^)(v
 static void (*SCOriginalPlayAlertSound)(SystemSoundID);
 static void (*SCOriginalPlayAlertSoundWithCompletion)(SystemSoundID, void (^)(void));
 
-// 录像中、且「允许录像中铃声」关掉时，把系统提示音一并压掉，
-// 否则系统在不同时序下会时响时不响，开关看起来像没生效
-// 直接读偏好文件，绕开进程内的配置快照：刚拨动开关时快照可能还是旧值
-static BOOL SCAllowRecordSoundsPreference(void) {
-    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
-                           @"/var/mobile/Library/Preferences/com.huayuarc.sneakycam.plist"];
-    id value = plist[@"AllowSoundsDuringRecording"];
-    if (value) {
-        return [value boolValue];
-    }
-    @try {
-        return [[SCEngineConfig sc_engine_shared] sc_engine_boolForKey:@"allowRecordSounds"
-                                                         defaultValue:YES];
-    } @catch (NSException *exception) {
-        return YES;
-    }
-}
-
-// 非 SpringBoard 进程（通知守护进程）拿不到录像会话，就看引擎写下的运行态文件
-static BOOL SCIsRecordingLive(void) {
-    if (SCIsSpringBoardProcess()) {
-        @try {
-            return [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording];
-        } @catch (NSException *exception) {
-            return NO;
-        }
-    }
-    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:
-                           @"/var/mobile/Library/YinCamera.state.plist"];
-    return [state[@"video"] boolValue];
-}
-
-static BOOL SCRecordingMutesAlerts(void) {
-    if (SCAllowRecordSoundsPreference()) {
-        return NO;
-    }
-    return SCIsRecordingLive();
-}
-
-static BOOL SCShouldSwallowSystemSound(SystemSoundID soundID) {
-    if (soundID == 1108) {
-        return NO;   // 快门音由拍照静音窗单独处理
-    }
-    if (soundID == 1519) {
-        return NO;   // 我们自己的开关反馈音
-    }
-    return SCRecordingMutesAlerts();
-}
-
+// 录像全程不静音、不压音量，只保留「我们自己拍照那几秒」的快门音静音窗
 static void SCPlaySystemSound(SystemSoundID soundID) {
     if (soundID == 1108 && SCMuteShutterUntil > 0 && CACurrentMediaTime() < SCMuteShutterUntil) {
-        return;
-    }
-    if (SCShouldSwallowSystemSound(soundID)) {
         return;
     }
     if (SCOriginalPlaySystemSound) {
@@ -225,36 +174,24 @@ static void SCPlaySystemSound(SystemSoundID soundID) {
 }
 
 static void SCPlaySystemSoundWithCompletion(SystemSoundID soundID, void (^completion)(void)) {
-    if (SCShouldSwallowSystemSound(soundID)) {
-        if (completion) {
-            completion();
-        }
-        return;
-    }
     if (SCOriginalPlaySystemSoundWithCompletion) {
         SCOriginalPlaySystemSoundWithCompletion(soundID, completion);
+    } else if (completion) {
+        completion();
     }
 }
 
-// 通知类提示音走的是 Alert 这两条口，和普通音效分开，必须单独接管
 static void SCPlayAlertSound(SystemSoundID soundID) {
-    if (SCShouldSwallowSystemSound(soundID)) {
-        return;
-    }
     if (SCOriginalPlayAlertSound) {
         SCOriginalPlayAlertSound(soundID);
     }
 }
 
 static void SCPlayAlertSoundWithCompletion(SystemSoundID soundID, void (^completion)(void)) {
-    if (SCShouldSwallowSystemSound(soundID)) {
-        if (completion) {
-            completion();
-        }
-        return;
-    }
     if (SCOriginalPlayAlertSoundWithCompletion) {
         SCOriginalPlayAlertSoundWithCompletion(soundID, completion);
+    } else if (completion) {
+        completion();
     }
 }
 
@@ -288,67 +225,7 @@ static void SCInstallShutterMuteHook(void) {
                      (void *)SCPlayAlertSoundWithCompletion,
                      (void **)&SCOriginalPlayAlertSoundWithCompletion);
     }
-    SCDiagNote(@"alertGate", @"提示音拦截已接管（音效+提醒音）");
-}
-
-#pragma mark - 播放器层提示音拦截
-
-// AudioServices 那两条口只管「系统音效」；微信这类 App 的通知音在 SpringBoard 里
-// 是用 AVAudioPlayer 放的（SBSoundController 也是走它），所以要在播放器层再拦一道。
-static BOOL (*SCOriginalPlayerPlay)(id, SEL);
-static BOOL (*SCOriginalPlayerPlayAtTime)(id, SEL, NSTimeInterval);
-
-static BOOL SCAVPlayerShouldMute(id player) {
-    if (!SCRecordingMutesAlerts()) {
-        return NO;
-    }
-    @try {
-        // 来电铃声/闹钟这类是长音频或无限循环，必须放行，否则会漏接电话
-        double duration = [[player valueForKey:@"duration"] doubleValue];
-        NSInteger loops = [[player valueForKey:@"numberOfLoops"] integerValue];
-        if (loops < 0 || duration > 10.0) {
-            return NO;
-        }
-    } @catch (NSException *exception) {
-    }
-    return YES;
-}
-
-static BOOL SCPlayerPlay(id self, SEL _cmd) {
-    if (SCAVPlayerShouldMute(self)) {
-        SCDiagNote(@"alertGate", @"已拦下提示音（播放器）");
-        return NO;
-    }
-    return SCOriginalPlayerPlay ? SCOriginalPlayerPlay(self, _cmd) : NO;
-}
-
-static BOOL SCPlayerPlayAtTime(id self, SEL _cmd, NSTimeInterval when) {
-    if (SCAVPlayerShouldMute(self)) {
-        SCDiagNote(@"alertGate", @"已拦下提示音（播放器定时）");
-        return NO;
-    }
-    return SCOriginalPlayerPlayAtTime ? SCOriginalPlayerPlayAtTime(self, _cmd, when) : NO;
-}
-
-static void SCInstallAlertPlayerHook(void) {
-    if (SCOriginalPlayerPlay) {
-        return;
-    }
-    Class playerClass = objc_getClass("AVAudioPlayer");
-    if (playerClass) {
-        Method playMethod = class_getInstanceMethod(playerClass, @selector(play));
-        if (playMethod) {
-            SCOriginalPlayerPlay = (BOOL (*)(id, SEL))method_setImplementation(playMethod, (IMP)SCPlayerPlay);
-        }
-        SEL atTimeSelector = NSSelectorFromString(@"playAtTime:");
-        Method atTimeMethod = class_getInstanceMethod(playerClass, atTimeSelector);
-        if (atTimeMethod) {
-            SCOriginalPlayerPlayAtTime = (BOOL (*)(id, SEL, NSTimeInterval))method_setImplementation(atTimeMethod, (IMP)SCPlayerPlayAtTime);
-        }
-    }
-    if (SCOriginalPlayerPlay) {
-        SCDiagNote(@"alertGate", @"提示音拦截已接管（系统音效+播放器）");
-    }
+    SCDiagNote(@"alertGate", @"快门音静音窗已接管（不再拦提示音）");
 }
 
 #pragma mark - 动作分发
@@ -855,18 +732,7 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         }
 
         if (!isSpringBoard) {
-            // 通知提示音可能在通知守护进程里播（不在 SpringBoard 进程内），
-            // 这类进程只装最轻的播放器拦截，不碰相机、音量键、指示器等任何逻辑
-            NSString *processName = SCEngineProcessName();
-            if ([processName isEqualToString:@"usernotificationsd"] ||
-                [processName isEqualToString:@"bulletinboard"]) {
-                @try {
-                    SCInstallShutterMuteHook();
-                    SCInstallAlertPlayerHook();
-                    SCDiagNote(@"alertGate", @"通知守护进程提示音拦截已接管");
-                } @catch (NSException *exception) {
-                }
-            }
+            // 录像/提示音已不再做任何静音处理，非 SpringBoard 进程无事可做
             return;
         }
 
@@ -952,11 +818,6 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         @try {
             SCInstallShutterMuteHook();
-        } @catch (NSException *exception) {
-        }
-
-        @try {
-            SCInstallAlertPlayerHook();
         } @catch (NSException *exception) {
         }
 
