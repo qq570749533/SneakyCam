@@ -1,4 +1,5 @@
 #import <Preferences/PSListController.h>
+#import "../Engine/SCConfig.h"
 #import <Preferences/PSSpecifier.h>
 #import "../SCPaths.h"
 #import <UIKit/UIKit.h>
@@ -335,11 +336,7 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
-        NSString *bundleVersion =
-            [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        if (bundleVersion.length > 0) {
-            [text appendFormat:@"插件版本：%@\n", bundleVersion];
-        }
+        [text appendFormat:@"插件版本：%@\n", SC_PLUGIN_VERSION];
         if (diag[@"torchHook"]) {
             [text appendFormat:@"手电筒接管：%@\n", diag[@"torchHook"]];
         }

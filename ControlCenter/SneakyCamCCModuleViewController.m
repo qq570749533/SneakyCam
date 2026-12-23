@@ -10,6 +10,7 @@
 
 static NSString *const kSCActionPhoto = @"com.spark.SneakyCam.takephoto";
 static NSString *const kSCActionVideo = @"com.spark.SneakyCam.startstopvideo";
+static NSString *const kSCActionTorch = @"com.spark.SneakyCam.toggleflashlight";
 static NSString *const kSCEnabledChanged = @"com.spark.SneakyCam.enabledchanged";
 static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 static NSString *const kSCPhotoDone = @"com.spark.SneakyCam.photodone";
@@ -47,6 +48,10 @@ static NSDictionary *SCPrefsCached(void) {
 @property(nonatomic,strong) UIImageView *videoGlyph;
 @property(nonatomic,strong) UILabel *photoLabel;
 @property(nonatomic,strong) UILabel *videoLabel;
+@property(nonatomic,strong) UIButton *torchButton;
+@property(nonatomic,strong) UIImageView *torchGlyph;
+@property(nonatomic,strong) UILabel *torchLabel;
+@property(nonatomic,assign) BOOL torchActive;
 @property(nonatomic,strong) UIButton *masterButton;
 @property(nonatomic,strong) UIImageView *masterGlyph;
 @property(nonatomic,strong) UILabel *masterLabel;
@@ -167,6 +172,14 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     _videoLabel = [self cardLabelWithText:@"录像"];
     [_videoButton addSubview:_videoLabel];
 
+    // 录像中手电筒：录像时系统相机占住闪光灯，控制中心那颗会变灰，这里给一个自己的开关
+    _torchButton = [self cardButtonWithAction:@selector(toggleTorch:)];
+    _torchGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"flashlight.on.fill" withConfiguration:big]];
+    _torchGlyph.contentMode = UIViewContentModeScaleAspectFit;
+    [_torchButton addSubview:_torchGlyph];
+    _torchLabel = [self cardLabelWithText:@"手电筒"];
+    [_torchButton addSubview:_torchLabel];
+
     // 总开关：展开态里也能直接开 / 关，做成与两侧同尺寸的卡片，仅保留电源图标 + 状态文案
     _masterButton = [self cardButtonWithAction:@selector(toggle:)];
     _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
@@ -205,7 +218,12 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
 // 录像状态以引擎写的状态文件为准，面板重开也能对上
 - (void)sc_syncVideoState {
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/YinCamera.state.plist"];
+    BOOL wasActive = self.videoActive;
     self.videoActive = [state[@"video"] boolValue];
+    if (wasActive && !self.videoActive) {
+        // 录像结束，引擎会把手电筒关掉，这里同步灭掉高亮
+        self.torchActive = NO;
+    }
 }
 
 - (void)sc_handleStateNote:(NSString *)note {
@@ -279,22 +297,25 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
 
     // 三键并排居中、间距一致，且三块边框尺寸完全相同：拍照 | 总开关 | 录像
     // 三颗正圆等距居中：拍照 | 总开关 | 录像
-    CGFloat gap = 10.0;
-    CGFloat side = MAX(40.0, floor((h - 12.0) * 0.75));
-    side = MIN(side, floor((w - gap * 2.0 - 16.0) / 3.0));
-    CGFloat rowW = side * 3.0 + gap * 2.0;
+    CGFloat gap = 8.0;
+    CGFloat side = MAX(38.0, floor((h - 12.0) * 0.75));
+    side = MIN(side, floor((w - gap * 3.0 - 14.0) / 4.0));
+    CGFloat rowW = side * 4.0 + gap * 3.0;
     CGFloat startX = floor((w - rowW) / 2.0);
     CGFloat top = floor((h - side) / 2.0);
     CGFloat radius = side / 2.0;
 
     _photoButton.frame = CGRectMake(startX, top, side, side);
-    _masterButton.frame = CGRectMake(startX + side + gap, top, side, side);
-    _videoButton.frame = CGRectMake(startX + side * 2.0 + gap * 2.0, top, side, side);
+    _videoButton.frame = CGRectMake(startX + side + gap, top, side, side);
+    _torchButton.frame = CGRectMake(startX + (side + gap) * 2.0, top, side, side);
+    _masterButton.frame = CGRectMake(startX + (side + gap) * 3.0, top, side, side);
     _photoButton.layer.cornerRadius = radius;
-    _masterButton.layer.cornerRadius = radius;
     _videoButton.layer.cornerRadius = radius;
+    _torchButton.layer.cornerRadius = radius;
+    _masterButton.layer.cornerRadius = radius;
     [self layoutCardGlyph:_photoGlyph label:_photoLabel inCard:_photoButton];
     [self layoutCardGlyph:_videoGlyph label:_videoLabel inCard:_videoButton];
+    [self layoutCardGlyph:_torchGlyph label:_torchLabel inCard:_torchButton];
     [self layoutCardGlyph:_masterGlyph label:_masterLabel inCard:_masterButton];
 }
 
@@ -337,6 +358,19 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     }
     // 找不到展开入口时至少别丢点击
     [self toggle:sender];
+}
+
+- (void)toggleTorch:(id)sender {
+    if (!self.videoActive) {
+        AudioServicesPlaySystemSound(1519);
+        self.torchActive = NO;
+        [self refreshState];
+        return;
+    }
+    self.torchActive = !self.torchActive;
+    AudioServicesPlaySystemSound(1519);
+    notify_post(kSCActionTorch.UTF8String);
+    [self refreshState];
 }
 
 - (void)toggle:(id)sender {
@@ -413,6 +447,8 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
                 active:self.photoBusy enabled:enabled];
     [self sc_applyCard:_videoButton glyph:_videoGlyph label:_videoLabel
                 active:self.videoActive enabled:enabled];
+    [self sc_applyCard:_torchButton glyph:_torchGlyph label:_torchLabel
+                active:self.torchActive enabled:enabled];
 
     _masterButton.backgroundColor = enabled
         ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]

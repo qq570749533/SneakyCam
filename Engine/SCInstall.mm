@@ -351,105 +351,6 @@ static void SCInstallAlertPlayerHook(void) {
     }
 }
 
-static IMP SCFlashlightOriginalIsAvailable;
-static IMP SCFlashlightOriginalSetLevel;
-static IMP SCFlashlightOriginalLevel;
-static IMP SCFlashlightOriginalIsOn;
-static BOOL SCFlashlightRecordingApplies = NO;
-
-#pragma mark - 控制中心手电筒接管
-
-// 录像时相机把闪光灯占住了，控制中心的手电筒会被系统标成不可用（灰掉）。
-// 把「可用性 / 开关 / 亮度」三处接管过来，改成直接驱动我们录像设备的手电筒。
-static float SCDiagTorchLevel = 0;
-
-static BOOL SCTorchHookAllowed(void) {
-    @try {
-        SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
-        if (![config sc_engine_boolForKey:@"torchDuringVideo" defaultValue:NO]) {
-            return NO;
-        }
-        return [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording];
-    } @catch (NSException *exception) {
-        return NO;
-    }
-}
-
-static BOOL SCFlashlightIsAvailable(id self, SEL _cmd) {
-    if (SCTorchHookAllowed()) {
-        return YES;
-    }
-    IMP original = SCFlashlightOriginalIsAvailable;
-    return original ? ((BOOL (*)(id, SEL))original)(self, _cmd) : YES;
-}
-
-static void SCFlashlightSetLevel(id self, SEL _cmd, float level) {
-    SCDiagTorchLevel = level;
-    if (SCTorchHookAllowed() && SCFlashlightRecordingApplies) {
-        [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_setRecordingTorchLevel:level];
-        return;
-    }
-    IMP original = SCFlashlightOriginalSetLevel;
-    if (original) {
-        ((void (*)(id, SEL, float))original)(self, _cmd, level);
-    }
-}
-
-static float SCFlashlightLevel(id self, SEL _cmd) {
-    if (SCTorchHookAllowed() && SCFlashlightRecordingApplies) {
-        return SCDiagTorchLevel;
-    }
-    IMP original = SCFlashlightOriginalLevel;
-    return original ? ((float (*)(id, SEL))original)(self, _cmd) : 0.0f;
-}
-
-static BOOL SCFlashlightIsOn(id self, SEL _cmd) {
-    if (SCTorchHookAllowed() && SCFlashlightRecordingApplies) {
-        return SCDiagTorchLevel > 0.0f;
-    }
-    IMP original = SCFlashlightOriginalIsOn;
-    return original ? ((BOOL (*)(id, SEL))original)(self, _cmd) : NO;
-}
-
-static BOOL SCInstallFlashlightHooks(void) {
-    if (SCFlashlightOriginalIsAvailable) {
-        return YES;
-    }
-    NSArray<NSString *> *classNames = @[@"SBUIFlashlightController",
-                                        @"SBFlashlightController",
-                                        @"CCUIFlashlightModule"];
-    for (NSString *className in classNames) {
-        Class cls = NSClassFromString(className);
-        if (!cls) {
-            continue;
-        }
-        Method available = class_getInstanceMethod(cls, NSSelectorFromString(@"isAvailable"));
-        if (available) {
-            SCFlashlightOriginalIsAvailable = method_getImplementation(available);
-            method_setImplementation(available, (IMP)SCFlashlightIsAvailable);
-        }
-        Method setLevel = class_getInstanceMethod(cls, NSSelectorFromString(@"setLevel:"));
-        if (setLevel) {
-            SCFlashlightOriginalSetLevel = method_getImplementation(setLevel);
-            method_setImplementation(setLevel, (IMP)SCFlashlightSetLevel);
-        }
-        Method level = class_getInstanceMethod(cls, NSSelectorFromString(@"level"));
-        if (level) {
-            SCFlashlightOriginalLevel = method_getImplementation(level);
-            method_setImplementation(level, (IMP)SCFlashlightLevel);
-        }
-        Method isOn = class_getInstanceMethod(cls, NSSelectorFromString(@"isOn"));
-        if (isOn) {
-            SCFlashlightOriginalIsOn = method_getImplementation(isOn);
-            method_setImplementation(isOn, (IMP)SCFlashlightIsOn);
-        }
-        if (SCFlashlightOriginalIsAvailable) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 #pragma mark - 动作分发
 
 // 「播放音视频时禁用」用 SpringBoard 自己的播放状态判断，拿不到就当没在播
@@ -562,6 +463,11 @@ static void SCDarwinNotification(CFNotificationCenterRef center,
         SCFirePhoto();
     } else if ([note hasSuffix:@"startstopvideo"]) {
         SCFireVideo();
+    } else if ([note hasSuffix:@"toggleflashlight"]) {
+        @try {
+            [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_toggleRecordingTorch];
+        } @catch (NSException *exception) {
+        }
     } else if ([note hasSuffix:@"switchcamera"]) {
         SCFireSwitchCamera();
     } else if ([note hasSuffix:@"ensure-hook"]) {
@@ -934,6 +840,7 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
                                              @"com.spark.SneakyCam.takephoto",
                                              @"com.spark.SneakyCam.startstopvideo",
                                              @"com.spark.SneakyCam.switchcamera",
+                                             @"com.spark.SneakyCam.toggleflashlight",
                                              @"com.spark.SneakyCam.enabledchanged"];
             for (NSString *note in actions) {
                 CFNotificationCenterAddObserver(darwin,
@@ -1022,13 +929,6 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         } @catch (NSException *exception) {
         }
 
-        @try {
-            SCFlashlightRecordingApplies = YES;
-            if (SCInstallFlashlightHooks()) {
-                SCDiagNote(@"torchHook", @"控制中心手电筒已接管");
-            }
-        } @catch (NSException *exception) {
-        }
 
         SCDiagInstalled = YES;
         SCScheduleDiagnostics(@"install");

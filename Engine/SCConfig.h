@@ -1,4 +1,7 @@
 #import <Foundation/Foundation.h>
+
+// 与 control 的 Version 保持一致，供设置页诊断显示
+#define SC_PLUGIN_VERSION @"2.2.64"
 #import <dispatch/dispatch.h>
 #import "../SCPaths.h"
 

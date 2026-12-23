@@ -86,6 +86,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, assign) BOOL videoPhotoDisabled;
 @property (nonatomic, assign) BOOL torchWasOnBeforeRecord;
 @property (nonatomic, assign) BOOL ringerMuted;
+@property (nonatomic, assign) BOOL torchOnInRecording;
 @property (nonatomic, assign) float savedRingerVolume;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
@@ -865,6 +866,21 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     [self sc_engine_setRingerVolume:volume];
     [[NSFileManager defaultManager] removeItemAtPath:@"/var/tmp/SneakyCam.ringer.plist" error:nil];
     SCDiagNote(@"ringerMute", @"上次录像异常退出，响铃音量已恢复");
+}
+
+- (BOOL)sc_engine_toggleRecordingTorch {
+    if (!self.sc_engine_isVideoRecording) {
+        SCDiagNote(@"torchVideo", @"没在录像，手电筒按钮不处理");
+        return NO;
+    }
+    if (self.torchOnInRecording) {
+        [self sc_engine_setRecordingTorchLevel:0.0f];
+        self.torchOnInRecording = NO;
+        return NO;
+    }
+    BOOL ok = [self sc_engine_setRecordingTorchLevel:0.6f];
+    self.torchOnInRecording = ok;
+    return ok;
 }
 
 - (BOOL)sc_engine_setRecordingTorchLevel:(float)level {
@@ -2059,6 +2075,23 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     [self sc_engine_fireHapticForEvent:@"photo"];
 }
 
+- (void)captureOutput:(AVCaptureFileOutput *)output
+    didStartRecordingToOutputFileAtURL:(NSURL *)fileURL
+                       fromConnections:(NSArray<AVCaptureConnection *> *)connections
+                                 error:(NSError *)error {
+    if (error) {
+        return;
+    }
+    if (![self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+        return;
+    }
+    // 防抖要等真正开始录才接上，这时候读才是真值
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   self.sessionQueue, ^{
+        [self sc_engine_finalizeStabilizationAttempt:0];
+    });
+}
+
 - (void)captureOutput:(AVCapturePhotoOutput *)output
     didFinishProcessingPhoto:(AVCapturePhoto *)photo
                        error:(NSError *)error {
@@ -2245,6 +2278,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     // 开关打开时手电筒交给用户自己控制，停止录像不再强制关灯
     if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
         [self sc_engine_disableTorchForDevice:self.videoInput.device];
+    }
+    if (self.torchOnInRecording) {
+        [self sc_engine_setRecordingTorchLevel:0.0f];
+        self.torchOnInRecording = NO;
     }
     [self sc_engine_restoreRingerAfterRecording];
     if (self.movieOutput.isRecording) {

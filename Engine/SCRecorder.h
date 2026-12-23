@@ -21,6 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 // 录像期间由控制中心调过来：设置手电筒档位（0 表示关）
 - (BOOL)sc_engine_setRecordingTorchLevel:(float)level;
 
+// 录像中切换手电筒，返回切换后是否亮着
+- (BOOL)sc_engine_toggleRecordingTorch;
+
 @end
 
 NS_ASSUME_NONNULL_END
