@@ -97,6 +97,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
 - (void)sc_engine_applyVideoOrientationToOutput;
 - (void)sc_engine_sessionInterruptionEnded:(NSNotification *)notification;
+- (void)sc_engine_sessionWasInterrupted:(NSNotification *)notification;
+- (void)sc_engine_resumeAfterInterruption:(NSInteger)attempt;
 - (void)sc_engine_diagSessionNotification:(NSNotification *)notification;
 - (SCEngineConfig *)sc_engine_config;
 - (BOOL)sc_engine_cfgBool:(NSString *)key def:(BOOL)defaultValue;
@@ -182,6 +184,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                                                  selector:@selector(sc_engine_sessionInterruptionEnded:)
                                                      name:AVCaptureSessionInterruptionEndedNotification
                                                    object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(sc_engine_sessionWasInterrupted:)
+                                                     name:AVCaptureSessionWasInterruptedNotification
+                                                   object:nil];
         
         for (NSNotificationName diagName in @[AVCaptureSessionWasInterruptedNotification,
                                               AVCaptureSessionInterruptionEndedNotification,
@@ -230,6 +236,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 }
 
+- (void)sc_engine_sessionWasInterrupted:(NSNotification *)notification {
+    if (![self sc_engine_ownsSession:notification.object]) {
+        return;
+    }
+    if (!self.sc_engine_isVideoRecording) {
+        return;
+    }
+    NSDictionary *info = notification.userInfo;
+    NSNumber *reason = info[AVCaptureSessionInterruptionReasonKey];
+    SCDiagNote(@"videoInterrupt",
+               [NSString stringWithFormat:@"录像被打断（原因 %@），恢复后会自动续录",
+                reason ?: @"未知"]);
+}
+
 - (void)sc_engine_diagSessionNotification:(NSNotification *)notification {
     @try {
         NSError *error = notification.userInfo[AVCaptureSessionErrorKey];
@@ -247,20 +267,39 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
     dispatch_async(self.sessionQueue, ^{
-        if (self.sc_engine_isVideoRecording && self.session && self.movieOutput &&
-            !self.movieOutput.isRecording) {
-            if (!self.session.isRunning) {
-                [self.session startRunning];
-            }
-            if (self.session.isRunning) {
-                NSURL *segmentURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
-                self.currentSegmentURL = segmentURL;
-                [self sc_engine_applyVideoOrientationToOutput];
-                [self.movieOutput startRecordingToOutputFileURL:segmentURL recordingDelegate:self];
-                [self sc_engine_broadcastState];
-            }
-        }
+        [self sc_engine_resumeAfterInterruption:0];
     });
+}
+
+- (void)sc_engine_resumeAfterInterruption:(NSInteger)attempt {
+    if (!self.sc_engine_isVideoRecording || !self.session || !self.movieOutput) {
+        return;
+    }
+    if (self.movieOutput.isRecording) {
+        return;
+    }
+    if (!self.session.isRunning) {
+        [self.session startRunning];
+    }
+    if (self.session.isRunning && self.movieOutput.connections.count > 0) {
+        NSURL *segmentURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
+        self.currentSegmentURL = segmentURL;
+        [self sc_engine_applyVideoOrientationToOutput];
+        [self.movieOutput startRecordingToOutputFileURL:segmentURL recordingDelegate:self];
+        [self sc_engine_broadcastState];
+        SCDiagNote(@"videoInterrupt",
+                   [NSString stringWithFormat:@"被打断后已自动续录（第 %ld 次尝试）", (long)(attempt + 1)]);
+        return;
+    }
+    // 设备还被占用（例如系统手电筒正拿着摄像头），等它释放再续
+    if (attempt < 6) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+                           [self sc_engine_resumeAfterInterruption:attempt + 1];
+                       });
+        return;
+    }
+    SCDiagNote(@"videoInterrupt", @"被打断后设备一直被占用，本段录像已停在打断处（可重开录像续拍）");
 }
 
 #pragma mark - 配置读取
