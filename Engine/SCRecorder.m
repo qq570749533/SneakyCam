@@ -1796,7 +1796,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 });
                 return;
             }
-            SCDiagNote(@"photoFail", @"本次录像没挂上拍照输出（重开一次录像再试）");
+            SCDiagNote(@"photoFail", @"录像开始前没挂上拍照输出（中途打开开关需重开录像）");
             return;
         }
         if ([captureOutput isKindOfClass:[AVCapturePhotoOutput class]]) {
@@ -1883,17 +1883,17 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (void)sc_engine_recoverVideoPhotoOutput {
-    // 4K/防抖下 AVCapturePhotoOutput 偶发整段失效，标记后下一次直接补挂静态照片输出
+    // 只标记本段录像里照片输出不可用，绝不置空：录制中不能改会话，
+    // 置空等于这段录像再也拍不了（2.2.67 的回归点）
     self.videoPhotoDisabled = YES;
-    if (self.videoPhotoOutput) {
-        self.videoPhotoOutput = nil;
-    }
-    SCDiagNote(@"photoRecoverVideo", @"照片输出失效，下次改走静态照片输出");
+    SCDiagNote(@"photoRecoverVideo",
+               self.videoFrameOutput ? @"照片输出本次不可用，改走视频帧截帧"
+                                     : @"照片输出本次不可用，重新开一次录像再试");
 }
 
 - (id)sc_engine_videoCaptureOutput {
     // 录像过程中一律不改会话结构：录制中去加输出正是「有时能拍、有时拍不了」的根源
-    if (self.videoPhotoOutput) {
+    if (self.videoPhotoOutput && !self.videoPhotoDisabled) {
         return self.videoPhotoOutput;
     }
     if (self.videoStillOutput) {

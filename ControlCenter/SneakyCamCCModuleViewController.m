@@ -414,7 +414,20 @@ static BOOL SCTorchEngineOn(void) {
         return;
     }
     AudioServicesPlaySystemSound(1519);
-    notify_post(kSCActionTorch.UTF8String);
+    // 开关没开时用户主动按灯，就顺手把「录像中允许手电筒」打开，避免按钮看着是死的
+    id torchPref = SCPrefsCached()[@"TorchDuringVideo"];
+    BOOL torchAllowed = torchPref ? [torchPref boolValue] : NO;
+    if (!torchAllowed) {
+        SCWritePreference(@"TorchDuringVideo", @YES);
+        SCPrefsInvalidate();
+        notify_post("com.spark.SneakyCam.preferences-changed");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            notify_post(kSCActionTorch.UTF8String);
+        });
+    } else {
+        notify_post(kSCActionTorch.UTF8String);
+    }
     self.torchActive = !SCTorchEngineOn();
     [self refreshState];
     // 引擎真正点灯/关灯有几十到几百毫秒延迟，回读几次把状态对上
