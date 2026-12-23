@@ -78,6 +78,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, assign) NSInteger stickyTierQuality;
 @property (nonatomic, assign) NSInteger stabCachedLongSide;
 @property (nonatomic, assign) BOOL stabilizationPresetMode;
+// 启动即被打断的重试次数，避免无限重试
+@property (nonatomic, assign) NSInteger recordingAbortRetries;
 @property (nonatomic, assign) NSInteger sessionCameraPosition;
 @property (nonatomic, assign) BOOL pendingCameraSwitch;
 @property (nonatomic, strong) AVCaptureSession *photoSession;
@@ -289,7 +291,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (void)sc_engine_resumeAfterInterruption:(NSInteger)attempt {
-    if (!self.sc_engine_isVideoRecording || !self.session || !self.movieOutput) {
+    if (!self.sc_engine_isVideoRecording) {
+        return;
+    }
+    if (!self.session || !self.movieOutput) {
+        // 会话/输出已经没了（启动阶段就被打断）：标志必须复位，否则控制中心一直显示「录像中」，
+        // 下一次按键会被当成「停止」，表现就是「点了录像却没录上」
+        self.sc_engine_isVideoRecording = NO;
+        [self sc_engine_broadcastState];
+        SCDiagNote(@"videoFail", @"录像启动被打断（会话已失效），状态已复位，可再按一次");
         return;
     }
     if (self.movieOutput.isRecording) {
@@ -1220,8 +1230,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     AVCaptureMovieFileOutput *output = self.movieOutput;
     AVCaptureConnection *connection = [output connectionWithMediaType:AVMediaTypeVideo];
     if (!connection) {
-        SCDiagNote(@"stabilizationLive", @"当前没有视频连接（未在录像）");
-        SCDiagNote(@"stabilizationRaw", @"当前没有视频连接（未在录像）");
+        NSString *state = output ? (output.isRecording ? @"输出在录但取不到连接" : @"输出未在录制")
+                                 : @"会话已拆（没有输出）";
+        SCDiagNote(@"stabilizationLive",
+                   [NSString stringWithFormat:@"标志=%@ 实际=%@ %@",
+                    self.sc_engine_isVideoRecording ? @"录像中" : @"空闲",
+                    self.sc_engine_isVideoRecording ? @"未录" : @"空闲",
+                    state]);
+        SCDiagNote(@"stabilizationRaw", state);
         return;
     }
     NSInteger pref = (NSInteger)connection.preferredVideoStabilizationMode;
@@ -2889,6 +2905,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
 
+    self.recordingAbortRetries = 0;
     NSURL *videoURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
     self.currentVideoURL = videoURL;
     self.currentSegmentURL = videoURL;
@@ -2906,6 +2923,25 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     self.sc_engine_isVideoRecording = YES;
     [self sc_engine_fireHapticForEvent:@"videoStart"];
     [self sc_engine_broadcastState];
+    // 看门狗：startRecording 只是「已提交」，真正开始写盘要等系统回调。
+    // 这段窗口里被系统打断（相机被抢占、来电、切 App）就会一声不响地什么都没录，
+    // 标志却停在「录像中」。1.2s / 2.6s 各查一次，没在写盘就自动续上。
+    for (NSNumber *delay in @[@1.2, @2.6]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+            @try {
+                if (!self.sc_engine_isVideoRecording) {
+                    return;
+                }
+                if (self.movieOutput.isRecording) {
+                    return;
+                }
+                SCDiagNote(@"videoStartRetry", @"点了录像但没真正开始写盘，已自动续录");
+                [self sc_engine_resumeAfterInterruption:0];
+            } @catch (NSException *exception) {
+            }
+        });
+    }
 }
 
 - (void)sc_engine_innerStopVideo {
@@ -2983,11 +3019,27 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             [self.videoSegments addObject:outputFileURL];
         }
 
+        BOOL finishedOK = (error == nil) || [error.userInfo[AVErrorRecordingSuccessfullyFinishedKey] boolValue];
         if (self.pendingCameraSwitch && self.sc_engine_isVideoRecording) {
             self.pendingCameraSwitch = NO;
             [self sc_engine_continueRecordingAfterCameraSwitch];
         } else if (!self.sc_engine_isVideoRecording) {
             [self sc_engine_finalizeVideoSegments];
+        } else if (!finishedOK || fileSize == 0) {
+            // 还没开始写盘就被打断：本段没有任何内容，先把标志复位再尝试续录，
+            // 否则用户看到的是「点了录像、实际没录」，按键还被当成停止
+            SCDiagNote(@"videoStartRetry",
+                       [NSString stringWithFormat:@"本段没写进文件（%@），已自动重新开始",
+                        error.localizedDescription ?: @"0 字节"]);
+            self.recordingAbortRetries += 1;
+            if (self.recordingAbortRetries <= 2) {
+                [self sc_engine_resumeAfterInterruption:0];
+            } else {
+                self.recordingAbortRetries = 0;
+                self.sc_engine_isVideoRecording = NO;
+                [self sc_engine_broadcastState];
+                SCDiagNote(@"videoFail", @"连续多次启动就被打断，本次已放弃（可再按一次重录）");
+            }
         }
     });
 }

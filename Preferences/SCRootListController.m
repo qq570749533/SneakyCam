@@ -29,6 +29,8 @@ static void SCPrefsCacheInvalidate(void) {
 }
 
 @interface SCRootListController : PSListController <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+- (void)sc_presentDiagnosticsAlert;
+
 @property (nonatomic, strong) NSTimer *scRecentTimer;
 @end
 
@@ -280,7 +282,14 @@ static void SCPrefsCacheInvalidate(void) {
     // 否则面板里永远是上一段录像开始时的旧值（关开关后看着就「没变化」）
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.spark.SneakyCam.diagrefresh"), NULL, NULL, YES);
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+    // 异步等 0.45s 再读：让 SpringBoard 把实时状态写进去，同时不阻塞点击（同步等待会明显卡一下）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self sc_presentDiagnosticsAlert];
+    });
+}
+
+- (void)sc_presentDiagnosticsAlert {
     NSDictionary *prefs = SCPrefsCached();
     NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
 
