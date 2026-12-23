@@ -336,7 +336,13 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
-        [text appendFormat:@"插件版本：%@\n", diag[@"pluginVersion"] ?: SC_PLUGIN_VERSION];
+        NSString *runVersion = diag[@"pluginVersion"];
+        if (runVersion && ![runVersion isEqualToString:SC_PLUGIN_VERSION]) {
+            // 注入没重载时这里会露出来：诊断记录的是旧版本
+            [text appendFormat:@"插件版本：%@（包内 %@，注入未重载）\n", runVersion, SC_PLUGIN_VERSION];
+        } else {
+            [text appendFormat:@"插件版本：%@\n", SC_PLUGIN_VERSION];
+        }
         if (diag[@"torchHook"]) {
             [text appendFormat:@"手电筒接管：%@\n", diag[@"torchHook"]];
         }

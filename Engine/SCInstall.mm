@@ -793,6 +793,7 @@ static void SCPreferencesChanged(CFNotificationCenterRef center,
         SCInstallVolumeHooks();
         // 防抖开关关掉后立刻把画质/帧率还回去，不用等下一段录像
         [[SCEngineConfig sc_engine_shared] sc_engine_reload];
+        SCDiagNote(@"pluginVersion", SC_PLUGIN_VERSION);
         [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_restoreFormatForStabilizationOff];
         SCScheduleDiagnostics(@"prefs-changed");
     } @catch (NSException *exception) {

@@ -680,6 +680,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         });
         return;
     }
+    NSString *support = @"无";
+    if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
+        support = @"电影级";
+    } else if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]) {
+        support = @"自动";
+    } else if ([self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeStandard]) {
+        support = @"标准";
+    }
+    SCDiagNote(@"stabilizationSupport", support);
     NSString *name = active == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
                      : (active == AVCaptureVideoStabilizationModeStandard ? @"标准"
                      : (active == AVCaptureVideoStabilizationModeAuto ? @"自动" : @"未生效"));
@@ -990,6 +999,24 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 }
             }
             connection.preferredVideoStabilizationMode = picked;
+            // 老属性兜底：个别系统上 preferred 设了但 active 不跟，老 API 反而能挂上
+            if (picked != AVCaptureVideoStabilizationModeOff &&
+                connection.activeVideoStabilizationMode == AVCaptureVideoStabilizationModeOff &&
+                [connection respondsToSelector:@selector(setVideoStabilizationMode:)]) {
+                @try {
+                    SEL legacy = @selector(setVideoStabilizationMode:);
+                    NSMethodSignature *signature = [connection methodSignatureForSelector:legacy];
+                    if (signature) {
+                        NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+                        [invocation setTarget:connection];
+                        [invocation setSelector:legacy];
+                        NSInteger mode = (NSInteger)picked;
+                        [invocation setArgument:&mode atIndex:2];
+                        [invocation invoke];
+                    }
+                } @catch (NSException *exception) {
+                }
+            }
             NSString *pickedName = picked == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
                                  : (picked == AVCaptureVideoStabilizationModeAuto ? @"自动"
                                  : (picked == AVCaptureVideoStabilizationModeStandard ? @"标准" : @"关"));
@@ -2434,11 +2461,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (![self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
         return;
     }
-    // 防抖要等真正开始录才接上，这时候读才是真值
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   self.sessionQueue, ^{
-        [self sc_engine_finalizeStabilizationAttempt:0];
+    // 开录瞬间再设一次：session 起来之前设的 preferred 有可能被系统在真正开始录时重置
+    dispatch_async(self.sessionQueue, ^{
+        [[SCEngineRecorder sc_engine_sharedRecorder]
+            sc_engine_applyVideoStabilizationToOutput:
+                [[SCEngineRecorder sc_engine_sharedRecorder] movieOutput]];
     });
+    // 之后在几个时点回读真实 active 值，别只信一次读数
+    for (NSNumber *delay in @[@0.6, @2.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                      (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+            [self sc_engine_finalizeStabilizationAttempt:0];
+        });
+    }
 }
 
 - (void)captureOutput:(AVCapturePhotoOutput *)output
