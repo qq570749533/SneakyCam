@@ -84,6 +84,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, strong) AVCapturePhotoOutput *videoPhotoOutput;
 @property (nonatomic, strong) AVCaptureStillImageOutput *videoStillOutput;
 @property (nonatomic, assign) BOOL videoPhotoDisabled;
+@property (nonatomic, assign) BOOL torchWasOnBeforeRecord;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -696,6 +697,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
         return;
     }
+    if (device.torchMode != AVCaptureTorchModeOff) {
+        // 录像过程中用户自己开过灯，记住这个意愿
+        self.torchWasOnBeforeRecord = YES;
+    }
+    if (!self.torchWasOnBeforeRecord) {
+        // 用户没自己开灯就绝不影响灯的状态
+        return;
+    }
     NSError *error = nil;
     if (![device lockForConfiguration:&error]) {
         SCDiagNote(@"torchVideo", @"手电筒加锁失败");
@@ -710,7 +719,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         double level = [self sc_engine_cfgDouble:@"torchLevel" def:0.5];
         float torchLevel = (level > 0.05 && level <= 1.0) ? (float)level : 0.5f;
         if ([device setTorchModeOnWithLevel:torchLevel error:&error]) {
-            SCDiagNote(@"torchVideo", @"已打开");
+            SCDiagNote(@"torchVideo", @"录像前手电筒开着，已保持");
         } else {
             SCDiagNote(@"torchVideo",
                        [NSString stringWithFormat:@"打开失败 %@", error.localizedDescription ?: @"?"]);
@@ -876,6 +885,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 
     [self sc_engine_applyVideoFormat:format toDevice:device];
+    // 只记住用户「自己开着灯」这个状态，不主动点灯
+    self.torchWasOnBeforeRecord = device.hasTorch && device.torchMode != AVCaptureTorchModeOff;
     [self sc_engine_applyTorchToDevice:device];
     if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
         [self sc_engine_applyVideoStabilizationToOutput:self.movieOutput];
@@ -897,7 +908,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         if (self.session.isRunning) {
             [self.session stopRunning];
         }
-        [self sc_engine_disableTorchForDevice:self.videoInput.device];
+        if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+            [self sc_engine_disableTorchForDevice:self.videoInput.device];
+        }
     } @catch (NSException *exception) {
     }
     self.session = nil;
@@ -1978,7 +1991,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
     self.sc_engine_isVideoRecording = NO;
     self.pendingCameraSwitch = NO;
-    [self sc_engine_disableTorchForDevice:self.videoInput.device];
+    // 开关打开时手电筒交给用户自己控制，停止录像不再强制关灯
+    if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+        [self sc_engine_disableTorchForDevice:self.videoInput.device];
+    }
     if (self.movieOutput.isRecording) {
         [self.movieOutput stopRecording];
     } else {
