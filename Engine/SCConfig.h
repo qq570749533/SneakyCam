@@ -41,6 +41,7 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"recordVideo"] = @(SC_BOOL(@"VideoEnabled", YES));
     out[@"recordAudio"] = @YES;
     out[@"photoSilent"] = @(SC_BOOL(@"PhotoSilent", YES));
+    out[@"photoDuringVideo"] = @(SC_BOOL(@"PhotoDuringVideo", NO));
     out[@"videoStabilization"] = @(SC_BOOL(@"VideoStabilizationEnabled", NO));
     out[@"keepLockScreenRecording"] = @(SC_BOOL(@"LockScreenKeepRecording", YES));
     // 系统自带传感器绿点：由「状态栏指示」控制，去掉这条就是完全隐身

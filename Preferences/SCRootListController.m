@@ -5,6 +5,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <objc/runtime.h>
 #import <signal.h>
+#import <math.h>
 #import <errno.h>
 
 @interface SCRootListController : PSListController <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
@@ -130,6 +131,66 @@
 - (void)toggleVideo { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.startstopvideo"),NULL,NULL,YES); }
 - (void)switchCamera { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.switchcamera"),NULL,NULL,YES); }
 - (void)respring { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.respring"),NULL,NULL,YES); }
+
+#pragma mark - 指示器偏移精确输入
+
+- (void)editOffsetX:(PSSpecifier *)specifier {
+    [self sc_editOffsetForKey:@"StatusBarIndicatorOffsetX" title:@"状态栏指示器 X 偏移"];
+}
+
+- (void)editOffsetY:(PSSpecifier *)specifier {
+    [self sc_editOffsetForKey:@"StatusBarIndicatorOffsetY" title:@"状态栏指示器 Y 偏移"];
+}
+
+- (void)sc_editOffsetForKey:(NSString *)key title:(NSString *)title {
+    NSDictionary *prefs = SCReadPreferences() ?: @{};
+    double current = [prefs[key] isKindOfClass:[NSNumber class]]
+                         ? [prefs[key] doubleValue]
+                         : (key.length && [key hasSuffix:@"Y"] ? 0.05 : 0.5);
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:title
+                                            message:@"输入 0 ~ 1 之间的小数，越小越靠左/上，0.5 为居中"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeDecimalPad;
+        field.text = [NSString stringWithFormat:@"%.2f", current];
+        field.placeholder = @"0.00 ~ 1.00";
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction *action) {
+        NSString *text = alert.textFields.firstObject.text ?: @"";
+        text = [text stringByReplacingOccurrencesOfString:@"," withString:@"."];
+        NSScanner *scanner = [NSScanner scannerWithString:text];
+        double value = 0;
+        if (![scanner scanDouble:&value] || !isfinite(value)) {
+            return;
+        }
+        value = MAX(0.0, MIN(1.0, value));
+        SCWritePreference(key, @(value));
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                            CFSTR("com.spark.SneakyCam"), NULL, NULL, YES);
+        [weakSelf sc_syncOffsetSpecifierForKey:key value:value];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)sc_syncOffsetSpecifierForKey:(NSString *)key value:(double)value {
+    for (PSSpecifier *specifier in self.specifiers) {
+        NSString *specifierKey = specifier.properties[@"key"];
+        if (![specifierKey isEqualToString:key]) {
+            continue;
+        }
+        if ([specifier.properties[@"cell"] isEqualToString:@"PSSliderCell"] ||
+            [specifier.properties[@"isSlider"] boolValue] ||
+            [specifier propertyForKey:@"isSlider"]) {
+            [specifier setProperty:@(value) forKey:@"value"];
+            [self reloadSpecifier:specifier animated:NO];
+        }
+    }
+}
 
 #pragma mark - 震动
 

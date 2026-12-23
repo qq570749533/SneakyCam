@@ -80,6 +80,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, assign) BOOL pendingCameraSwitch;
 @property (nonatomic, strong) AVCaptureSession *photoSession;
 @property (nonatomic, strong) AVCapturePhotoOutput *photoOutput;
+// 录像会话里预挂的照片输出，用于「录像中拍照」
+@property (nonatomic, strong) AVCapturePhotoOutput *videoPhotoOutput;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -124,6 +126,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (CGSize)sc_engine_sizeForPreset:(NSString *)preset;
 - (void)sc_engine_continueRecordingAfterCameraSwitch;
 - (void)sc_engine_cleanupPhotoSession;
+- (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput;
 - (void)sc_engine_innerCapturePhoto;
 - (void)sc_engine_innerStartVideo;
 - (void)sc_engine_innerStopVideo;
@@ -733,6 +736,16 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         self.movieOutput = movieOutput;
     }
 
+    self.videoPhotoOutput = nil;
+    if (withMovieOutput && [self sc_engine_cfgBool:@"photoDuringVideo" def:NO]) {
+        // 录像中拍照：提前把照片输出挂在同一个会话上，避免录制中途改会话导致掉帧
+        AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
+        if ([session canAddOutput:photoOutput]) {
+            [session addOutput:photoOutput];
+            self.videoPhotoOutput = photoOutput;
+        }
+    }
+
     [self sc_engine_applyVideoFormat:format toDevice:device];
     [self sc_engine_applyTorchToDevice:device];
     if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
@@ -762,6 +775,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     self.videoInput = nil;
     self.audioInput = nil;
     self.movieOutput = nil;
+    self.videoPhotoOutput = nil;
     self.videoFinalizing = NO;
     self.videoSegments = nil;
     self.currentSegmentURL = nil;
@@ -1343,9 +1357,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             [self sc_engine_teardownSession];
         }
     }
-    if (self.sc_engine_isVideoRecording || self.videoFinalizing || self.session ||
-        self.photoOutput) {
-        SCDiagNote(@"photoFail", @"会话被占用（录像中或上一次未收尾）");
+    if (self.sc_engine_isVideoRecording) {
+        if (![self sc_engine_cfgBool:@"photoDuringVideo" def:NO]) {
+            SCDiagNote(@"photoFail", @"录像中拍照已关闭（可在设置里打开）");
+            return;
+        }
+        if (!self.videoPhotoOutput) {
+            SCDiagNote(@"photoFail", @"本次录像没有预挂照片输出，停录后重开一次录像即可");
+            return;
+        }
+        [self sc_engine_firePhotoOutput:self.videoPhotoOutput];
+        return;
+    }
+    if (self.videoFinalizing || self.session || self.photoOutput) {
+        SCDiagNote(@"photoFail", @"会话被占用（上一次未收尾）");
         return;
     }
     if (![self sc_engine_ensureVideoPermission]) {
@@ -1417,6 +1442,13 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
 
+    [self sc_engine_firePhotoOutput:photoOutput];
+}
+
+- (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput {
+    if (!photoOutput) {
+        return;
+    }
     AVCaptureConnection *connection = [photoOutput connectionWithMediaType:AVMediaTypeVideo];
     if (connection.isVideoOrientationSupported) {
         connection.videoOrientation = SCEngineCurrentVideoOrientation();
@@ -1426,7 +1458,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if ([photoOutput.supportedFlashModes containsObject:@(AVCaptureFlashModeOff)]) {
         settings.flashMode = AVCaptureFlashModeOff;
     }
-    // 拍照静音：AVCapturePhotoSettings 上只有私有开关，找不到就退回系统默认，绝不抛异常
+    // 拍照静音：私有开关找不到就交给进程内的快门音拦截兜底
     if ([self sc_engine_cfgBool:@"photoSilent" def:NO]) {
         SEL silentSelector = NSSelectorFromString(@"setShutterSound:");
         if ([settings respondsToSelector:silentSelector]) {
@@ -1435,7 +1467,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             } @catch (NSException *exception) {
             }
         }
-        // 再兜底 KVC：私有属性在不同系统版本上名字不一样，试不到就保持系统默认
         @try {
             [settings setValue:@NO forKey:@"shutterSound"];
         } @catch (NSException *exception) {
