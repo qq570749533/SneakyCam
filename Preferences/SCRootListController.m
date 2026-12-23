@@ -357,6 +357,12 @@ static void SCPrefsCacheInvalidate(void) {
             if (diag[@"stabilizationDrop"]) {
                 stab = [NSString stringWithFormat:@"%@（%@）", stab, diag[@"stabilizationDrop"]];
             }
+            if (diag[@"stabilizationSupport"]) {
+                stab = [NSString stringWithFormat:@"%@ [支持 %@]", stab, diag[@"stabilizationSupport"]];
+            }
+            if (diag[@"stabilizationTier"]) {
+                stab = [NSString stringWithFormat:@"%@ [%@]", stab, diag[@"stabilizationTier"]];
+            }
             [text appendFormat:@"视频防抖：%@\n", stab];
         }
         if (diag[@"ringerMute"]) {

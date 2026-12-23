@@ -77,6 +77,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, strong) NSString *stickyTierPreset;
 @property (nonatomic, assign) NSInteger stickyTierQuality;
 @property (nonatomic, assign) NSInteger stabCachedLongSide;
+@property (nonatomic, assign) BOOL stabilizationPresetMode;
 @property (nonatomic, assign) NSInteger sessionCameraPosition;
 @property (nonatomic, assign) BOOL pendingCameraSwitch;
 @property (nonatomic, strong) AVCaptureSession *photoSession;
@@ -161,6 +162,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_restabilizeAfterCameraSwitch:(NSInteger)attempt;
 - (void)sc_engine_upgradePhotoOutputIfNeeded;
 - (void)sc_engine_restoreFormatForStabilizationOff;
+- (BOOL)sc_engine_negotiateStabilizationPresetForSession:(AVCaptureSession *)session
+                                                  device:(AVCaptureDevice *)device;
 - (void)sc_engine_muteRingerForRecording;
 - (void)sc_engine_restoreRingerIfInterrupted;
 - (void)sc_engine_restoreRingerAfterRecording;
@@ -695,6 +698,53 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCDiagNote(@"stabilizationActive", name);
 }
 
+- (BOOL)sc_engine_negotiateStabilizationPresetForSession:(AVCaptureSession *)session
+                                                  device:(AVCaptureDevice *)device {
+    if (!session || !self.movieOutput) {
+        return NO;
+    }
+    NSArray<NSString *> *ladder = @[AVCaptureSessionPreset3840x2160,
+                                    AVCaptureSessionPreset1920x1080,
+                                    AVCaptureSessionPreset1280x720];
+    NSString *preferred = self.forcedPreset ?: [self sc_engine_presetFromQuality];
+    NSUInteger start = 0;
+    if (preferred) {
+        NSUInteger index = [ladder indexOfObject:preferred];
+        if (index != NSNotFound) {
+            start = index;
+        }
+    }
+    BOOL ok = NO;
+    for (NSUInteger i = start; i < ladder.count; i++) {
+        if (![session canSetSessionPreset:ladder[i]]) {
+            continue;
+        }
+        session.sessionPreset = ladder[i];
+        AVCaptureConnection *connection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
+        if (connection &&
+            [self sc_engine_connection:connection
+                   supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
+            ok = YES;
+            SCDiagNote(@"stabilizationTier",
+                       [NSString stringWithFormat:@"防抖优先：会话档位 %@", ladder[i]]);
+            break;
+        }
+    }
+    if (!ok) {
+        // preset 模式全都不支持防抖，退回原来的自定格式，至少保住高画质/高帧率
+        self.stabilizationPresetMode = NO;
+        if ([session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+            session.sessionPreset = AVCaptureSessionPresetInputPriority;
+        }
+        AVCaptureDeviceFormat *best = [self sc_engine_bestFormatForDevice:device];
+        if (best) {
+            [self sc_engine_applyVideoFormat:best toDevice:device];
+        }
+        SCDiagNote(@"stabilizationTier", @"preset 档位都不给防抖，已回到自定格式");
+    }
+    return ok;
+}
+
 - (void)sc_engine_restabilizeAfterCameraSwitch:(NSInteger)attempt {
     if (![self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
         return;
@@ -769,6 +819,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 self.stabCachedLongSide = 0;
                 return;
             }
+            if ([self.session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+                self.session.sessionPreset = AVCaptureSessionPresetInputPriority;
+            }
+            self.stabilizationPresetMode = NO;
             AVCaptureDeviceFormat *best = [self sc_engine_bestFormatForDevice:device];
             if (best && best != device.activeFormat) {
                 [self sc_engine_applyVideoFormat:best toDevice:device];
@@ -820,6 +874,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if ([self sc_engine_connection:connection
              supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
         return YES;
+    }
+    if (self.stabilizationPresetMode) {
+        // 当前由 session preset 决定格式，改 activeFormat 会和 preset 打架
+        return NO;
     }
     AVCaptureDevice *device = [self sc_engine_deviceForConnection:connection];
     if (!device) {
@@ -1393,10 +1451,26 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
     AVCaptureSession *session = [[AVCaptureSession alloc] init];
     AVCaptureDeviceFormat *format = [self sc_engine_bestFormatForDevice:device];
-    if (format && [session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
-        session.sessionPreset = AVCaptureSessionPresetInputPriority;
-    } else {
-        session.sessionPreset = self.forcedPreset ?: [self sc_engine_presetFromQuality];
+    BOOL stabilizationWanted = [self sc_engine_cfgBool:@"videoStabilization" def:NO];
+    self.stabilizationPresetMode = NO;
+    if (stabilizationWanted) {
+        // 防抖优先：InputPriority 自己定格式时，硬件经常不给防抖（active 一直 Off），
+        // 改成具体 preset 让系统协调格式，防抖才挂得上；帧率/画质会按 preset 走
+        NSString *want = self.forcedPreset ?: [self sc_engine_presetFromQuality];
+        if (want && [session canSetSessionPreset:want]) {
+            session.sessionPreset = want;
+            self.stabilizationPresetMode = YES;
+        } else if ([session canSetSessionPreset:AVCaptureSessionPreset1920x1080]) {
+            session.sessionPreset = AVCaptureSessionPreset1920x1080;
+            self.stabilizationPresetMode = YES;
+        }
+    }
+    if (!self.stabilizationPresetMode) {
+        if (format && [session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+            session.sessionPreset = AVCaptureSessionPresetInputPriority;
+        } else {
+            session.sessionPreset = self.forcedPreset ?: [self sc_engine_presetFromQuality];
+        }
     }
 
     NSError *error = nil;
@@ -1467,7 +1541,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     }
 
-    [self sc_engine_applyVideoFormat:format toDevice:device];
+    if (self.stabilizationPresetMode) {
+        // preset 已经决定格式，这里只挑一个真正支持防抖的 preset，不再改 activeFormat
+        [self sc_engine_negotiateStabilizationPresetForSession:session device:device];
+    } else {
+        [self sc_engine_applyVideoFormat:format toDevice:device];
+    }
     // 每段录像都从「灯关」开始：不继承上一段，也不自动点亮
     self.torchOnInRecording = NO;
     self.torchWasOnBeforeRecord = NO;
