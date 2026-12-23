@@ -618,14 +618,16 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     AVAudioSessionCategory category =
         playAndRecord ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryRecord;
-    // 录像时要能和别的 App 共用音频通道，否则微信等提示音会被我们的采集独占掉
-    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetooth |
-                                            AVAudioSessionCategoryOptionMixWithOthers;
+    BOOL allowSounds = [self sc_engine_cfgBool:@"allowRecordSounds" def:YES];
+    // 开关打开才允许混音：混音后其他 App 与系统的提示音才能同时播出；
+    // 关闭时故意独占音频通道，系统提示音必然被压掉（这是系统保证的行为，不靠拦截）
+    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetooth;
+    if (allowSounds) {
+        options |= AVAudioSessionCategoryOptionMixWithOthers;
+    }
     if (playAndRecord) {
         options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
     }
-
-    BOOL allowSounds = [self sc_engine_cfgBool:@"allowRecordSounds" def:YES];
     // 系统提示音放行必须在会话激活前后各设一次：AVCaptureSession 启动时会重置这个开关
     if (allowSounds) {
         [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
@@ -658,8 +660,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             [audioSession overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:nil];
         }
     }
-    SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"%@ 混音开 模式%@ 提示音%@",
+    SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"%@ 混音%@ 模式%@ 提示音%@",
                                playAndRecord ? @"录+放" : @"仅录",
+                               allowSounds ? @"开" : @"关(独占)",
                                (allowSounds && playAndRecord) ? @"录像" : @"默认",
                                allowSounds ? (hapticsOK ? @"开" : @"被系统拒绝") : @"已关闭"]);
     // 提示音开关失败不再拖垮整条录像链路（之前会直接判会话搭建失败，退化成无声录像）
