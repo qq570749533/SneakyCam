@@ -335,6 +335,11 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
+        NSString *bundleVersion =
+            [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        if (bundleVersion.length > 0) {
+            [text appendFormat:@"插件版本：%@\n", bundleVersion];
+        }
         if (diag[@"torchVideo"]) {
             [text appendFormat:@"录像手电筒：%@\n", diag[@"torchVideo"]];
         }
@@ -347,6 +352,9 @@ static void SCPrefsCacheInvalidate(void) {
                 stab = [NSString stringWithFormat:@"%@（%@）", stab, diag[@"stabilizationDrop"]];
             }
             [text appendFormat:@"视频防抖：%@\n", stab];
+        }
+        if (diag[@"ringerMute"]) {
+            [text appendFormat:@"响铃处理：%@\n", diag[@"ringerMute"]];
         }
         if (diag[@"audioRoute"]) {
             [text appendFormat:@"录像音频：%@\n", diag[@"audioRoute"]];

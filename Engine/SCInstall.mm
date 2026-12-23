@@ -917,6 +917,12 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         } @catch (NSException *exception) {
         }
 
+        @try {
+            // 上次录像异常退出可能把响铃音量留在 0
+            [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_restoreRingerIfInterrupted];
+        } @catch (NSException *exception) {
+        }
+
         SCDiagInstalled = YES;
         SCScheduleDiagnostics(@"install");
     }

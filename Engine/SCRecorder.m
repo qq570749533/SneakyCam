@@ -85,6 +85,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, strong) AVCaptureStillImageOutput *videoStillOutput;
 @property (nonatomic, assign) BOOL videoPhotoDisabled;
 @property (nonatomic, assign) BOOL torchWasOnBeforeRecord;
+@property (nonatomic, assign) BOOL ringerMuted;
+@property (nonatomic, assign) float savedRingerVolume;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -141,6 +143,11 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_finalizeVideoSegments;
 - (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output;
 - (void)sc_engine_finalizeStabilizationAttempt:(NSInteger)attempt;
+- (void)sc_engine_muteRingerForRecording;
+- (void)sc_engine_restoreRingerIfInterrupted;
+- (void)sc_engine_restoreRingerAfterRecording;
+- (float)sc_engine_ringerVolume;
+- (BOOL)sc_engine_setRingerVolume:(float)volume;
 - (AVCaptureDevice *)sc_engine_deviceForConnection:(AVCaptureConnection *)connection;
 - (NSInteger)sc_engine_currentFPSForDevice:(AVCaptureDevice *)device;
 - (BOOL)sc_engine_connection:(AVCaptureConnection *)connection
@@ -613,7 +620,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             BOOL cinematicOK = [self sc_engine_connection:connection
                                     supportsStabilization:AVCaptureVideoStabilizationModeCinematic];
             NSInteger fpsNow = 0;
-            if (!cinematicOK && !self.session.isRunning) {
+            if (!cinematicOK && !self.movieOutput.isRecording) {
                 // 电影级防抖在高帧率下常被硬件排除（4K60 / 1080p240 等）。
                 // 用户开了防抖，就优先保住防抖：把帧率降到该格式仍支持电影级的那一档，
                 // 而不是拿着高帧率跑一个没有防抖的画面。
@@ -744,6 +751,122 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 }
 
+#pragma mark - 响铃音量（关铃声的确定性兜底）
+
+- (id)sc_engine_systemController {
+    Class controllerClass = NSClassFromString(@"AVSystemController");
+    if (!controllerClass) {
+        return nil;
+    }
+    SEL shared = NSSelectorFromString(@"sharedAVSystemController");
+    if (![controllerClass respondsToSelector:shared]) {
+        return nil;
+    }
+    return ((id (*)(id, SEL))objc_msgSend)(controllerClass, shared);
+}
+
+- (float)sc_engine_ringerVolume {
+    id controller = [self sc_engine_systemController];
+    if (!controller) {
+        return -1;
+    }
+    SEL selector = NSSelectorFromString(@"getVolume:forCategory:");
+    NSMethodSignature *signature = [controller methodSignatureForSelector:selector];
+    if (!signature) {
+        return -1;
+    }
+    NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+    invocation.target = controller;
+    invocation.selector = selector;
+    float volume = 0;
+    NSString *category = @"Ringtone";
+    [invocation setArgument:&volume atIndex:2];
+    [invocation setArgument:&category atIndex:3];
+    @try {
+        [invocation invoke];
+        [invocation getReturnValue:&volume];
+    } @catch (NSException *exception) {
+        return -1;
+    }
+    return volume;
+}
+
+- (BOOL)sc_engine_setRingerVolume:(float)volume {
+    id controller = [self sc_engine_systemController];
+    if (!controller) {
+        return NO;
+    }
+    SEL selector = NSSelectorFromString(@"setVolumeTo:forCategory:");
+    NSMethodSignature *signature = [controller methodSignatureForSelector:selector];
+    if (!signature) {
+        return NO;
+    }
+    NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+    invocation.target = controller;
+    invocation.selector = selector;
+    float value = volume;
+    NSString *category = @"Ringtone";
+    [invocation setArgument:&value atIndex:2];
+    [invocation setArgument:&category atIndex:3];
+    @try {
+        [invocation invoke];
+    } @catch (NSException *exception) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)sc_engine_muteRingerForRecording {
+    if (self.ringerMuted) {
+        return;
+    }
+    float current = [self sc_engine_ringerVolume];
+    if (current < 0) {
+        SCDiagNote(@"ringerMute", @"拿不到响铃音量（系统接口不可用）");
+        return;
+    }
+    if (![self sc_engine_setRingerVolume:0.0f]) {
+        SCDiagNote(@"ringerMute", @"压响铃音量失败");
+        return;
+    }
+    self.ringerMuted = YES;
+    self.savedRingerVolume = current;
+    @try {
+        [@{@"volume" : @(current)} writeToFile:@"/var/tmp/SneakyCam.ringer.plist" atomically:YES];
+    } @catch (NSException *exception) {
+    }
+    SCDiagNote(@"ringerMute", @"录像中已把响铃音量压到 0");
+}
+
+- (void)sc_engine_restoreRingerAfterRecording {
+    if (!self.ringerMuted) {
+        return;
+    }
+    float restore = self.savedRingerVolume;
+    if (restore <= 0.0f || restore > 1.0f) {
+        restore = 0.5f;
+    }
+    [self sc_engine_setRingerVolume:restore];
+    self.ringerMuted = NO;
+    [[NSFileManager defaultManager] removeItemAtPath:@"/var/tmp/SneakyCam.ringer.plist" error:nil];
+    SCDiagNote(@"ringerMute", @"录像结束，响铃音量已恢复");
+}
+
+- (void)sc_engine_restoreRingerIfInterrupted {
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:
+                           @"/var/tmp/SneakyCam.ringer.plist"];
+    if (!saved) {
+        return;
+    }
+    float volume = [saved[@"volume"] floatValue];
+    if (volume <= 0.0f || volume > 1.0f) {
+        volume = 0.5f;
+    }
+    [self sc_engine_setRingerVolume:volume];
+    [[NSFileManager defaultManager] removeItemAtPath:@"/var/tmp/SneakyCam.ringer.plist" error:nil];
+    SCDiagNote(@"ringerMute", @"上次录像异常退出，响铃音量已恢复");
+}
+
 - (void)sc_engine_applyTorchForRecording {
     AVCaptureDevice *device = self.videoInput.device;
     if (!device || !device.hasTorch || device.position != AVCaptureDevicePositionBack) {
@@ -753,6 +876,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
     if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+        SCDiagNote(@"torchVideo", @"开关未开启（录像不影响手电筒）");
         return;
     }
     if (device.torchMode != AVCaptureTorchModeOff) {
@@ -971,6 +1095,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     } @catch (NSException *exception) {
     }
+    [self sc_engine_restoreRingerAfterRecording];
     self.session = nil;
     self.videoInput = nil;
     self.audioInput = nil;
@@ -2029,6 +2154,13 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     self.videoSegments = [NSMutableArray array];
     self.videoFinalizing = NO;
     [self sc_engine_applyVideoOrientationToOutput];
+    if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+        // 会话已经起来、但还没开始录：这时定防抖最合适，真要降帧也不会录到一半掉帧
+        [self sc_engine_finalizeStabilizationAttempt:0];
+    }
+    if (![self sc_engine_cfgBool:@"allowRecordSounds" def:YES]) {
+        [self sc_engine_muteRingerForRecording];
+    }
     [self.movieOutput startRecordingToOutputFileURL:videoURL recordingDelegate:self];
     self.sc_engine_isVideoRecording = YES;
     [self sc_engine_fireHapticForEvent:@"videoStart"];
@@ -2049,6 +2181,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
         [self sc_engine_disableTorchForDevice:self.videoInput.device];
     }
+    [self sc_engine_restoreRingerAfterRecording];
     if (self.movieOutput.isRecording) {
         [self.movieOutput stopRecording];
     } else {

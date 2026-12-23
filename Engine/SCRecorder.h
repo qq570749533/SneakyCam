@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)sc_engine_abortAll;
 
+- (void)sc_engine_restoreRingerIfInterrupted;
+
 @end
 
 NS_ASSUME_NONNULL_END
