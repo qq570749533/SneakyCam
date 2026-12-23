@@ -388,6 +388,9 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"stabilizationLive"]) {
             [text appendFormat:@"防抖实时：%@\n", diag[@"stabilizationLive"]];
         }
+        if (diag[@"deviceFPS"]) {
+            [text appendFormat:@"当前帧率区间：%@\n", diag[@"deviceFPS"]];
+        }
         if (diag[@"prefsEvent"]) {
             [text appendFormat:@"最近设置变更：%@\n", diag[@"prefsEvent"]];
         }

@@ -1252,6 +1252,20 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                     output.isRecording ? @"是" : @"否"]);
     } @catch (NSException *exception) {
     }
+    @try {
+        AVCaptureDevice *fpsDevice = self.videoInput.device;
+        if (fpsDevice) {
+            double minSeconds = CMTimeGetSeconds(fpsDevice.activeVideoMinFrameDuration);
+            double maxSeconds = CMTimeGetSeconds(fpsDevice.activeVideoMaxFrameDuration);
+            NSInteger fpsCeil = minSeconds > 0 ? (NSInteger)llround(1.0 / minSeconds) : 0;
+            NSInteger fpsFloor = maxSeconds > 0 ? (NSInteger)llround(1.0 / maxSeconds) : 0;
+            SCDiagNote(@"deviceFPS",
+                       [NSString stringWithFormat:@"设备帧率 %ld~%ld（防抖%@才放宽到 30）",
+                        (long)fpsFloor, (long)fpsCeil,
+                        [self sc_engine_stabilizationEnabled] ? @"开" : @"关"]);
+        }
+    } @catch (NSException *exception) {
+    }
     [self sc_engine_writeStabilizationRawForConnection:connection];
     if (act == 0) {
         SCDiagNote(@"stabilizationActive", pref == 0 ? @"已关闭" : @"未生效");
@@ -1273,12 +1287,18 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             lowest = minFPS;
         }
     }
-    NSInteger headroom = MIN(fps, 30);
-    if (headroom < lowest) {
-        headroom = lowest;
+    // 只有开防抖时才需要放曝光余量（系统要能自主拉长曝光才肯接管防抖）。
+    // 关防抖时必须把 max 也锁到 1/fps：否则区间是 [30, fps]，手机会一直待在 30 帧，
+    // 表现就是「4K 设了 60/240，录出来却是 29.94fps」。
+    NSInteger maxFPS = fps;
+    if ([self sc_engine_stabilizationEnabled]) {
+        maxFPS = MIN(fps, 30);
+        if (maxFPS < lowest) {
+            maxFPS = lowest;
+        }
     }
     device.activeVideoMinFrameDuration = CMTimeMake(1, (int32_t)fps);
-    device.activeVideoMaxFrameDuration = CMTimeMake(1, (int32_t)headroom);
+    device.activeVideoMaxFrameDuration = CMTimeMake(1, (int32_t)maxFPS);
 }
 
 - (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device {
