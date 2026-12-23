@@ -82,6 +82,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, strong) AVCapturePhotoOutput *photoOutput;
 // 录像会话里预挂的照片输出，用于「录像中拍照」
 @property (nonatomic, strong) AVCapturePhotoOutput *videoPhotoOutput;
+@property (nonatomic, strong) AVCaptureStillImageOutput *videoStillOutput;
+@property (nonatomic, assign) NSInteger videoStabilizationFallback;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -127,7 +129,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_continueRecordingAfterCameraSwitch;
 - (void)sc_engine_cleanupPhotoSession;
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput;
-- (BOOL)sc_engine_ensureVideoPhotoOutput;
+- (id)sc_engine_videoCaptureOutput;
+- (void)sc_engine_fireStillImageOutput:(AVCaptureStillImageOutput *)stillOutput;
 - (void)sc_engine_innerCapturePhoto;
 - (void)sc_engine_innerStartVideo;
 - (void)sc_engine_innerStopVideo;
@@ -738,12 +741,21 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 
     self.videoPhotoOutput = nil;
+    self.videoStillOutput = nil;
     if (withMovieOutput && [self sc_engine_cfgBool:@"photoDuringVideo" def:NO]) {
-        // 录像中拍照：提前把照片输出挂在同一个会话上，避免录制中途改会话导致掉帧
+        // 录像中拍照：提前把照片输出挂在同一个会话上，避免录制中途改会话导致掉帧。
+        // 4K/防抖时 AVCapturePhotoOutput 常被拒，退回静态照片输出（复用视频管线，占用更低）。
         AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
         if ([session canAddOutput:photoOutput]) {
             [session addOutput:photoOutput];
             self.videoPhotoOutput = photoOutput;
+        } else {
+            AVCaptureStillImageOutput *stillOutput = [[AVCaptureStillImageOutput alloc] init];
+            stillOutput.outputSettings = @{AVVideoCodecKey : AVVideoCodecJPEG};
+            if ([session canAddOutput:stillOutput]) {
+                [session addOutput:stillOutput];
+                self.videoStillOutput = stillOutput;
+            }
         }
     }
 
@@ -777,6 +789,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     self.audioInput = nil;
     self.movieOutput = nil;
     self.videoPhotoOutput = nil;
+    self.videoStillOutput = nil;
     self.videoFinalizing = NO;
     self.videoSegments = nil;
     self.currentSegmentURL = nil;
@@ -1363,11 +1376,16 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             SCDiagNote(@"photoFail", @"录像中拍照已关闭（可在设置里打开）");
             return;
         }
-        if (!self.videoPhotoOutput && ![self sc_engine_ensureVideoPhotoOutput]) {
-            SCDiagNote(@"photoFail", @"录像会话挂不上照片输出（4K/防抖占满带宽，可降一档画质再录）");
+        id captureOutput = [self sc_engine_videoCaptureOutput];
+        if (!captureOutput) {
+            SCDiagNote(@"photoFail", @"录像会话挂不上拍照输出（采集服务未响应，重开一次录像再试）");
             return;
         }
-        [self sc_engine_firePhotoOutput:self.videoPhotoOutput];
+        if ([captureOutput isKindOfClass:[AVCapturePhotoOutput class]]) {
+            [self sc_engine_firePhotoOutput:captureOutput];
+        } else {
+            [self sc_engine_fireStillImageOutput:captureOutput];
+        }
         return;
     }
     if (self.videoFinalizing || self.session || self.photoOutput) {
@@ -1446,30 +1464,115 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     [self sc_engine_firePhotoOutput:photoOutput];
 }
 
-- (BOOL)sc_engine_ensureVideoPhotoOutput {
+- (id)sc_engine_videoCaptureOutput {
     if (self.videoPhotoOutput) {
-        return YES;
+        return self.videoPhotoOutput;
+    }
+    if (self.videoStillOutput) {
+        return self.videoStillOutput;
     }
     AVCaptureSession *session = self.session;
     if (!session.isRunning) {
-        return NO;
+        return nil;
     }
+
+    // 1) 优先照片输出；被拒通常是 4K/防抖占满带宽
     AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
+    if ([self sc_engine_attachOutput:photoOutput toSession:session]) {
+        self.videoPhotoOutput = photoOutput;
+        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂照片输出成功");
+        return photoOutput;
+    }
+    // 2) 退回静态照片输出：与录像共用视频管线，占用低，4K/防抖下一般仍可挂上
+    AVCaptureStillImageOutput *stillOutput = [[AVCaptureStillImageOutput alloc] init];
+    stillOutput.outputSettings = @{AVVideoCodecKey : AVVideoCodecJPEG};
+    if ([self sc_engine_attachOutput:stillOutput toSession:session]) {
+        self.videoStillOutput = stillOutput;
+        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂静态照片输出成功");
+        return stillOutput;
+    }
+    // 3) 还不行就临时关掉防抖再挂一次（挂上后尽量恢复）
+    AVCaptureConnection *movieConnection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
+    NSInteger previousStabilization = movieConnection.preferredVideoStabilizationMode;
+    BOOL changedStabilization = NO;
+    if (movieConnection.isVideoStabilizationSupported &&
+        previousStabilization != AVCaptureVideoStabilizationModeOff) {
+        movieConnection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
+        changedStabilization = YES;
+    }
+    BOOL attached = [self sc_engine_attachOutput:photoOutput toSession:session];
+    if (attached) {
+        self.videoPhotoOutput = photoOutput;
+    } else {
+        attached = [self sc_engine_attachOutput:stillOutput toSession:session];
+        if (attached) {
+            self.videoStillOutput = stillOutput;
+        }
+    }
+    if (changedStabilization) {
+        movieConnection.preferredVideoStabilizationMode = previousStabilization;
+    }
+    if (attached) {
+        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂拍照输出成功（临时让位防抖）");
+        return self.videoPhotoOutput ?: self.videoStillOutput;
+    }
+    SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂拍照输出失败");
+    return nil;
+}
+
+- (BOOL)sc_engine_attachOutput:(AVCaptureOutput *)output toSession:(AVCaptureSession *)session {
+    BOOL attached = NO;
     @try {
         [session beginConfiguration];
-        BOOL canAdd = [session canAddOutput:photoOutput];
-        if (canAdd) {
-            [session addOutput:photoOutput];
-            self.videoPhotoOutput = photoOutput;
+        if ([session canAddOutput:output]) {
+            [session addOutput:output];
+            attached = YES;
         }
         [session commitConfiguration];
-        SCDiagNote(@"photoDuringVideoAttach",
-                   canAdd ? @"录像中补挂照片输出成功" : @"录像中补挂照片输出被拒");
-        return canAdd;
     } @catch (NSException *exception) {
-        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂照片输出异常");
-        return NO;
+        attached = NO;
     }
+    return attached;
+}
+
+- (void)sc_engine_fireStillImageOutput:(AVCaptureStillImageOutput *)stillOutput {
+    if (!stillOutput) {
+        return;
+    }
+    AVCaptureConnection *connection = [stillOutput connectionWithMediaType:AVMediaTypeVideo];
+    if (connection.isVideoOrientationSupported) {
+        connection.videoOrientation = SCEngineCurrentVideoOrientation();
+    }
+    self.currentPhotoURL = [self sc_engine_outputURLForType:@"photo" ext:@"jpg"];
+    [stillOutput captureStillImageAsynchronouslyFromConnection:connection
+                                            completionHandler:^(CMSampleBufferRef imageBuffer, NSError *error) {
+        NSData *photoData = imageBuffer ? [AVCaptureStillImageOutput jpegStillImageNSDataRepresentation:imageBuffer] : nil;
+        NSURL *photoURL = [self.currentPhotoURL copy];
+        dispatch_async(self.sessionQueue, ^{
+            NSURL *savedURL = nil;
+            if (photoData.length > 0 && photoURL) {
+                if ([photoData writeToFile:photoURL.path atomically:YES]) {
+                    SCEngineFixOwnership(photoURL.path);
+                    savedURL = photoURL;
+                }
+            }
+            if (savedURL) {
+                SCDiagNote(@"photoSaved", savedURL.lastPathComponent);
+            } else {
+                SCDiagNote(@"photoSaveFail", error.localizedDescription ?: @"照片数据为空或写盘失败");
+            }
+            if (savedURL && [self sc_engine_cfgBool:@"saveToPhotos" def:NO]) {
+                [self sc_engine_savePhotoToLibrary:savedURL
+                                        completion:^(BOOL success) {
+                                            if (success) {
+                                                [[NSFileManager defaultManager] removeItemAtURL:savedURL error:nil];
+                                            }
+                                        }];
+            }
+        });
+    }];
+    SCDiagNote(@"photoFire", @"已发起拍照（录像中）");
+    [self sc_engine_fireHapticForEvent:@"photo"];
 }
 
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput {

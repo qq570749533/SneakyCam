@@ -6,6 +6,38 @@
 static const CGFloat SCStatusDotSize = 10.0;
 static const CGFloat SCStatusDotMargin = 6.0;
 
+static UIColor *SCStatusDotColorNamed(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+        name = @"green";
+    }
+    name = [name lowercaseString];
+    if ([name isEqualToString:@"red"]) {
+        return [UIColor colorWithRed:1.00 green:0.23 blue:0.19 alpha:0.95];
+    }
+    if ([name isEqualToString:@"orange"]) {
+        return [UIColor colorWithRed:1.00 green:0.58 blue:0.00 alpha:0.95];
+    }
+    if ([name isEqualToString:@"yellow"]) {
+        return [UIColor colorWithRed:1.00 green:0.84 blue:0.00 alpha:0.95];
+    }
+    if ([name isEqualToString:@"blue"]) {
+        return [UIColor colorWithRed:0.00 green:0.48 blue:1.00 alpha:0.95];
+    }
+    if ([name isEqualToString:@"cyan"]) {
+        return [UIColor colorWithRed:0.20 green:0.78 blue:0.85 alpha:0.95];
+    }
+    if ([name isEqualToString:@"purple"]) {
+        return [UIColor colorWithRed:0.69 green:0.32 blue:0.87 alpha:0.95];
+    }
+    if ([name isEqualToString:@"pink"]) {
+        return [UIColor colorWithRed:1.00 green:0.42 blue:0.65 alpha:0.95];
+    }
+    if ([name isEqualToString:@"white"]) {
+        return [UIColor colorWithRed:1.00 green:1.00 blue:1.00 alpha:0.95];
+    }
+    return [UIColor colorWithRed:0.13 green:0.85 blue:0.35 alpha:0.95];
+}
+
 #pragma mark - 圆点视图
 
 @interface SCStatusDotView : UIView
@@ -168,6 +200,9 @@ static void SCStatusDotObserver(CFNotificationCenterRef center,
             }
         }
         window.frame = [UIScreen mainScreen].bounds;
+
+        NSString *colorName = [config sc_engine_stringForKey:@"indicatorColor" defaultValue:@"green"];
+        self.dot.backgroundColor = SCStatusDotColorNamed(colorName);
 
         double offsetX = [config sc_engine_doubleForKey:@"StatusBarIndicatorOffsetX" defaultValue:0.5];
         double offsetY = [config sc_engine_doubleForKey:@"StatusBarIndicatorOffsetY" defaultValue:0.05];

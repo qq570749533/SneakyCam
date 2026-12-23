@@ -49,6 +49,13 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     // 自绘录制点的位置（0~1 归一化），设置页两条滑条
     out[@"StatusBarIndicatorOffsetX"] = SC_NUM(@"StatusBarIndicatorOffsetX", @0.5);
     out[@"StatusBarIndicatorOffsetY"] = SC_NUM(@"StatusBarIndicatorOffsetY", @0.05);
+    // 自绘录制点颜色：green/red/orange/yellow/blue/cyan/purple/pink/white
+    {
+        id dotColor = SC_PREF(@"IndicatorColor", @"green");
+        out[@"indicatorColor"] = [dotColor isKindOfClass:[NSString class]] && [dotColor length] > 0
+                                     ? dotColor
+                                     : @"green";
+    }
     out[@"disableIfPlayback"] = @(SC_BOOL(@"DisableIfPlayback", NO));
     // 录制指示点：SCStatusDot 从快照里读这个键，漏了就会被当成永远关闭
     out[@"RecordingIndicator"] = @(SC_BOOL(@"RecordingIndicator", NO));
