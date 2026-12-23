@@ -83,6 +83,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 // 录像会话里预挂的照片输出，用于「录像中拍照」
 @property (nonatomic, strong) AVCapturePhotoOutput *videoPhotoOutput;
 @property (nonatomic, strong) AVCaptureStillImageOutput *videoStillOutput;
+@property (nonatomic, assign) BOOL videoPhotoDisabled;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -107,6 +108,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_applyTorchToDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device;
+- (void)sc_engine_applyTorchForRecording;
 - (BOOL)sc_engine_activateAudioSessionForRecording:(BOOL)playAndRecord;
 - (void)sc_engine_deactivateAudioSessionIfIdle;
 - (BOOL)sc_engine_setupSessionWithMovieOutput:(BOOL)withMovieOutput recordAudio:(BOOL)recordAudio;
@@ -127,6 +129,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_continueRecordingAfterCameraSwitch;
 - (void)sc_engine_cleanupPhotoSession;
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput;
+- (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput attempt:(NSInteger)attempt;
+- (void)sc_engine_recoverVideoPhotoOutput;
 - (id)sc_engine_videoCaptureOutput;
 - (void)sc_engine_fireStillImageOutput:(AVCaptureStillImageOutput *)stillOutput;
 - (void)sc_engine_innerCapturePhoto;
@@ -681,6 +685,41 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 }
 
+- (void)sc_engine_applyTorchForRecording {
+    AVCaptureDevice *device = self.videoInput.device;
+    if (!device || !device.hasTorch || device.position != AVCaptureDevicePositionBack) {
+        if (device) {
+            SCDiagNote(@"torchVideo", @"当前摄像头没有手电筒");
+        }
+        return;
+    }
+    if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+        return;
+    }
+    NSError *error = nil;
+    if (![device lockForConfiguration:&error]) {
+        SCDiagNote(@"torchVideo", @"手电筒加锁失败");
+        return;
+    }
+    @try {
+        if (![device isTorchModeSupported:AVCaptureTorchModeOn]) {
+            SCDiagNote(@"torchVideo", @"当前档位不支持手电筒（帧率过高时会这样）");
+            [device unlockForConfiguration];
+            return;
+        }
+        double level = [self sc_engine_cfgDouble:@"torchLevel" def:0.5];
+        float torchLevel = (level > 0.05 && level <= 1.0) ? (float)level : 0.5f;
+        if ([device setTorchModeOnWithLevel:torchLevel error:&error]) {
+            SCDiagNote(@"torchVideo", @"已打开");
+        } else {
+            SCDiagNote(@"torchVideo",
+                       [NSString stringWithFormat:@"打开失败 %@", error.localizedDescription ?: @"?"]);
+        }
+    } @catch (NSException *exception) {
+    }
+    [device unlockForConfiguration];
+}
+
 - (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device {
     if (device && device.hasTorch) {
         @try {
@@ -818,6 +857,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
     self.videoPhotoOutput = nil;
     self.videoStillOutput = nil;
+    self.videoPhotoDisabled = NO;
     if (withMovieOutput && [self sc_engine_cfgBool:@"photoDuringVideo" def:NO]) {
         // 录像中拍照：提前把照片输出挂在同一个会话上，避免录制中途改会话导致掉帧。
         // 4K/防抖时 AVCapturePhotoOutput 常被拒，退回静态照片输出（复用视频管线，占用更低）。
@@ -1334,6 +1374,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 AVCaptureDeviceFormat *format = [self sc_engine_bestFormatForDevice:device];
                 [self sc_engine_applyVideoFormat:format toDevice:device];
                 [self sc_engine_applyTorchToDevice:device];
+                [self sc_engine_applyTorchForRecording];
                 SCDiagNote(@"switch", currentPosition == 1 ? @"录像中切到后置" : @"录像中切到前置");
                 [self sc_engine_fireHapticForEvent:currentPosition == 1 ? @"back" : @"front"];
             } else {
@@ -1540,6 +1581,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     [self sc_engine_firePhotoOutput:photoOutput];
 }
 
+- (void)sc_engine_recoverVideoPhotoOutput {
+    // 4K/防抖下 AVCapturePhotoOutput 偶发整段失效，标记后下一次直接补挂静态照片输出
+    self.videoPhotoDisabled = YES;
+    if (self.videoPhotoOutput) {
+        self.videoPhotoOutput = nil;
+    }
+    SCDiagNote(@"photoRecoverVideo", @"照片输出失效，下次改走静态照片输出");
+}
+
 - (id)sc_engine_videoCaptureOutput {
     if (self.videoPhotoOutput) {
         return self.videoPhotoOutput;
@@ -1552,7 +1602,16 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return nil;
     }
 
-    // 1) 优先照片输出；被拒通常是 4K/防抖占满带宽
+    // 1) 优先照片输出；被拒通常是 4K/防抖占满带宽（曾整段失效过就直接跳到静态输出）
+    if (self.videoPhotoDisabled) {
+        AVCaptureStillImageOutput *stillOnly = [[AVCaptureStillImageOutput alloc] init];
+        stillOnly.outputSettings = @{AVVideoCodecKey : AVVideoCodecJPEG};
+        if ([self sc_engine_attachOutput:stillOnly toSession:session]) {
+            self.videoStillOutput = stillOnly;
+            return stillOnly;
+        }
+        return nil;
+    }
     AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
     if ([self sc_engine_attachOutput:photoOutput toSession:session]) {
         self.videoPhotoOutput = photoOutput;
@@ -1652,7 +1711,24 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput {
+    [self sc_engine_firePhotoOutput:photoOutput attempt:0];
+}
+
+- (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput attempt:(NSInteger)attempt {
     if (!photoOutput) {
+        return;
+    }
+    // 连按或上一张还没处理完时，photoOutput 会拒收；短暂等一下再发，别直接丢掉这一次拍照
+    BOOL busy = NO;
+    @try {
+        busy = [[photoOutput valueForKey:@"isCapturingPhoto"] boolValue];
+    } @catch (NSException *exception) {
+    }
+    if (busy && attempt < 3) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+            [self sc_engine_firePhotoOutput:photoOutput attempt:attempt + 1];
+        });
         return;
     }
     AVCaptureConnection *connection = [photoOutput connectionWithMediaType:AVMediaTypeVideo];
@@ -1689,8 +1765,29 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             }
         }
     }
-    [photoOutput capturePhotoWithSettings:settings delegate:self];
-    SCDiagNote(@"photoFire", @"已发起拍照");
+    @try {
+        [photoOutput capturePhotoWithSettings:settings delegate:self];
+        SCDiagNote(@"photoFire", @"已发起拍照");
+    } @catch (NSException *exception) {
+        [self sc_engine_recoverVideoPhotoOutput];
+        if (attempt < 3) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           self.sessionQueue, ^{
+                id fallback = [self sc_engine_videoCaptureOutput];
+                if ([fallback isKindOfClass:[AVCapturePhotoOutput class]]) {
+                    [self sc_engine_firePhotoOutput:fallback attempt:attempt + 1];
+                } else if (fallback) {
+                    [self sc_engine_fireStillImageOutput:fallback];
+                } else {
+                    SCDiagNote(@"photoFail", @"录像中拍照重试仍失败（重开一次录像再试）");
+                }
+            });
+            return;
+        }
+        SCDiagNote(@"photoFail", [NSString stringWithFormat:@"发起拍照异常 %@",
+                                  exception.reason ?: @"?"]);
+        return;
+    }
     [self sc_engine_fireHapticForEvent:@"photo"];
 }
 
@@ -1820,6 +1917,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                             });
                     }
                 }
+                [self sc_engine_applyTorchForRecording];
                 if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                                    dispatch_get_main_queue(), ^{

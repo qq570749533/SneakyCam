@@ -335,6 +335,9 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
+        if (diag[@"torchVideo"]) {
+            [text appendFormat:@"录像手电筒：%@\n", diag[@"torchVideo"]];
+        }
         if (diag[@"stabilization"] || diag[@"stabilizationActive"]) {
             NSString *stab = diag[@"stabilization"] ?: @"";
             if (diag[@"stabilizationActive"]) {

@@ -44,6 +44,7 @@ static inline NSDictionary *SCEngineLoadPreferences(void) {
     out[@"photoDuringVideo"] = @(SC_BOOL(@"PhotoDuringVideo", NO));
     // 录像中是否允许系统提示音/铃声（微信、短信等），默认允许
     out[@"allowRecordSounds"] = @(SC_BOOL(@"AllowSoundsDuringRecording", YES));
+    out[@"torchDuringVideo"] = @(SC_BOOL(@"TorchDuringVideo", NO));
     out[@"videoStabilization"] = @(SC_BOOL(@"VideoStabilizationEnabled", NO));
     out[@"keepLockScreenRecording"] = @(SC_BOOL(@"LockScreenKeepRecording", YES));
     // 系统自带传感器绿点：由「状态栏指示」控制，去掉这条就是完全隐身
