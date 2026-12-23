@@ -409,6 +409,9 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoDuringVideoAttach"]) {
             [text appendFormat:@"录像拍照：%@\n", diag[@"photoDuringVideoAttach"]];
         }
+        if (diag[@"photoConverge"]) {
+            [text appendFormat:@"拍照收敛：%@\n", diag[@"photoConverge"]];
+        }
         if (diag[@"photoFail"]) {
             [text appendFormat:@"最近拍照：失败（%@）\n", diag[@"photoFail"]];
         }

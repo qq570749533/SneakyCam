@@ -155,6 +155,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (id)sc_engine_videoCaptureOutput;
 - (void)sc_engine_fireStillImageOutput:(AVCaptureStillImageOutput *)stillOutput;
 - (void)sc_engine_innerCapturePhoto;
+- (void)sc_engine_firePhotoAfterConvergence:(AVCapturePhotoOutput *)photoOutput
+                                  device:(AVCaptureDevice *)device
+                                 attempt:(NSInteger)attempt;
 - (void)sc_engine_innerStartVideo;
 - (void)sc_engine_innerStopVideo;
 - (BOOL)sc_engine_ownsSession:(AVCaptureSession *)session;
@@ -2559,6 +2562,21 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
     [session addOutput:photoOutput];
+    // 交给系统最高画质档（多帧融合/HDR），并允许高分辨率拍摄，尽量对齐系统相机的成像
+    @try {
+        if (@available(iOS 13.0, *)) {
+            if (photoOutput.maxPhotoQualityPrioritization >= AVCapturePhotoQualityPrioritizationBalanced) {
+                photoOutput.maxPhotoQualityPrioritization = AVCapturePhotoQualityPrioritizationQuality;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    @try {
+        if (photoOutput.isHighResolutionCaptureEnabled == NO) {
+            photoOutput.highResolutionCaptureEnabled = YES;
+        }
+    } @catch (NSException *exception) {
+    }
     self.photoInput = input;
     self.photoOutput = photoOutput;
     self.photoSession = session;
@@ -2595,6 +2613,29 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
 
+    [self sc_engine_firePhotoAfterConvergence:photoOutput device:device attempt:0];
+}
+
+- (void)sc_engine_firePhotoAfterConvergence:(AVCapturePhotoOutput *)photoOutput
+                                  device:(AVCaptureDevice *)device
+                                 attempt:(NSInteger)attempt {
+    // 刚 startRunning 就立刻拍，自动白平衡/曝光还没收敛，出来就会偏冷偏暗（和系统相机差一截）。
+    // 等设备自己稳定下来（最多 ~1.2s），再真正按下快门。
+    BOOL converging = device.isAdjustingWhiteBalance || device.isAdjustingExposure ||
+                      device.isAdjustingFocus;
+    if (converging && attempt < 6) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+            [self sc_engine_firePhotoAfterConvergence:photoOutput
+                                              device:device
+                                             attempt:attempt + 1];
+        });
+        return;
+    }
+    if (attempt > 0) {
+        SCDiagNote(@"photoConverge",
+                   [NSString stringWithFormat:@"等自动白平衡/曝光收敛 %ld 次后拍摄", (long)attempt]);
+    }
     [self sc_engine_firePhotoOutput:photoOutput];
 }
 
@@ -2781,6 +2822,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     AVCapturePhotoSettings *settings = [AVCapturePhotoSettings photoSettings];
     if ([photoOutput.supportedFlashModes containsObject:@(AVCaptureFlashModeOff)]) {
         settings.flashMode = AVCaptureFlashModeOff;
+    }
+    @try {
+        if (@available(iOS 13.0, *)) {
+            // 未录制时用最高画质（多帧融合/更准的白平衡），录制中退一档保证不卡帧
+            settings.photoQualityPrioritization = self.sc_engine_isVideoRecording
+                ? AVCapturePhotoQualityPrioritizationBalanced
+                : AVCapturePhotoQualityPrioritizationQuality;
+        }
+    } @catch (NSException *exception) {
     }
     // 拍照静音：私有开关找不到就交给进程内的快门音拦截兜底
     if ([self sc_engine_cfgBool:@"photoSilent" def:NO]) {
