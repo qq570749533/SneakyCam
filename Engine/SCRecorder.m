@@ -80,6 +80,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, assign) BOOL stabilizationPresetMode;
 // 启动即被打断的重试次数，避免无限重试
 @property (nonatomic, assign) NSInteger recordingAbortRetries;
+// 录制中防抖采样计数（用于「本段到底防没防抖」的结论）
+@property (nonatomic, assign) NSInteger stabSampleOK;
+@property (nonatomic, assign) NSInteger stabSampleTotal;
 @property (nonatomic, assign) NSInteger sessionCameraPosition;
 @property (nonatomic, assign) BOOL pendingCameraSwitch;
 @property (nonatomic, strong) AVCaptureSession *photoSession;
@@ -180,6 +183,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     supportsStabilization:(AVCaptureVideoStabilizationMode)mode;
 - (BOOL)sc_engine_stabilizationEnabled;
 - (void)sc_engine_writeStabilizationRawForConnection:(AVCaptureConnection *)connection;
+- (NSInteger)sc_engine_currentStabilizationMode;
+- (void)sc_engine_applyOutputMetadata:(AVCaptureMovieFileOutput *)output;
+- (void)sc_engine_sampleStabilization;
 - (void)sc_engine_refreshLiveDiagnostics;
 
 @end
@@ -1274,6 +1280,87 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 }
 
+- (NSInteger)sc_engine_currentStabilizationMode {
+    AVCaptureConnection *connection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
+    if (!connection) {
+        return 0;
+    }
+    NSInteger mode = (NSInteger)connection.activeVideoStabilizationMode;
+    if (mode == 0) {
+        mode = (NSInteger)connection.preferredVideoStabilizationMode;
+    }
+    return mode == 1 && ![self sc_engine_stabilizationEnabled] ? 0 : mode;
+}
+
+- (void)sc_engine_applyOutputMetadata:(AVCaptureMovieFileOutput *)output {
+    if (!output) {
+        return;
+    }
+    @try {
+        NSInteger mode = [self sc_engine_currentStabilizationMode];
+        NSMutableArray<AVMetadataItem *> *items = [NSMutableArray array];
+        AVMutableMetadataItem *software = [AVMutableMetadataItem metadataItem];
+        software.identifier = AVMetadataIdentifierQuickTimeMetadataSoftware;
+        software.value = [NSString stringWithFormat:@"SneakyCam %@", SC_PLUGIN_VERSION];
+        software.dataType = @"com.apple.metadata.datatype.UTF-8";
+        [items addObject:software];
+        if (mode >= 2) {
+            // 电影级/电影级扩展防抖：写一条和系统相机同名的标记，
+            // 让「照片」也给出角标（系统相机开电影效果时就是写这条）
+            AVMutableMetadataItem *cinematic = [AVMutableMetadataItem metadataItem];
+            cinematic.keySpace = AVMetadataKeySpaceQuickTimeMetadata;
+            cinematic.key = @"com.apple.quicktime.cinematic-video";
+            cinematic.value = @"1";
+            cinematic.dataType = @"com.apple.metadata.datatype.UTF-8";
+            [items addObject:cinematic];
+        }
+        AVMutableMetadataItem *marker = [AVMutableMetadataItem metadataItem];
+        marker.keySpace = AVMetadataKeySpaceQuickTimeMetadata;
+        marker.key = @"com.spark.SneakyCam.stabilization";
+        marker.value = (mode > 0
+                        ? [self sc_engine_stabilizationModeName:mode]
+                        : @"off");
+        marker.dataType = @"com.apple.metadata.datatype.UTF-8";
+        [items addObject:marker];
+        output.metadata = items;
+        SCDiagNote(@"videoMetadata",
+                   [NSString stringWithFormat:@"本段写入标记：防抖=%@", mode > 0 ? [self sc_engine_stabilizationModeName:mode] : @"关"]);
+    } @catch (NSException *exception) {
+        SCDiagNote(@"videoMetadata", @"元数据写入失败（不影响录像）");
+    }
+}
+
+- (void)sc_engine_sampleStabilization {
+    if (!self.sc_engine_isVideoRecording) {
+        return;
+    }
+    @try {
+        BOOL wanted = [self sc_engine_stabilizationEnabled];
+        if (!wanted) {
+            return;
+        }
+        AVCaptureConnection *connection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
+        NSInteger mode = connection ? (NSInteger)connection.activeVideoStabilizationMode : 0;
+        if (mode > 0) {
+            self.stabSampleOK += 1;
+        }
+        self.stabSampleTotal += 1;
+    } @catch (NSException *exception) {
+    }
+    if (self.stabSampleTotal % 4 == 0) {
+        SCDiagNote(@"stabilizationRecorded",
+                   [NSString stringWithFormat:@"本段防抖采样 %ld/%ld 次生效（%@）",
+                    (long)self.stabSampleOK, (long)self.stabSampleTotal,
+                    self.stabSampleOK > 0 ? @"真实生效" : @"未生效"]);
+    }
+    if (self.stabSampleTotal < 1200) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       self.sessionQueue, ^{
+                           [self sc_engine_sampleStabilization];
+                       });
+    }
+}
+
 - (void)sc_engine_applyFrameDurations:(NSInteger)fps toDevice:(AVCaptureDevice *)device {
     if (!device || fps <= 0) {
         return;
@@ -1855,8 +1942,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                                                     error:&error];
     SCEngineFixOwnership(directory);
 
-    NSString *fileName = [NSString stringWithFormat:@"%@.%@",
-                                                    [self sc_engine_fileBaseNameForType:type], ext];
+    NSString *baseName = [self sc_engine_fileBaseNameForType:type];
+    if ([type isEqualToString:@"video"]) {
+        // 文件名带防抖标记，录完在相册里看名字就知道这段有没有防抖（S3 电影级扩展 / S2 电影级 / S1 标准 / S0 无）
+        baseName = [baseName stringByAppendingFormat:@"_S%ld", (long)[self sc_engine_currentStabilizationMode]];
+    }
+    NSString *fileName = [NSString stringWithFormat:@"%@.%@", baseName, ext];
     return [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:fileName]];
 }
 
@@ -2926,6 +3017,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
 
     self.recordingAbortRetries = 0;
+    self.stabSampleOK = 0;
+    self.stabSampleTotal = 0;
     NSURL *videoURL = [self sc_engine_outputURLForType:@"video" ext:@"mov"];
     self.currentVideoURL = videoURL;
     self.currentSegmentURL = videoURL;
@@ -2939,8 +3032,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     if (![self sc_engine_cfgBool:@"allowRecordSounds" def:YES]) {
         [self sc_engine_muteRingerForRecording];
     }
+    [self sc_engine_applyOutputMetadata:self.movieOutput];
     [self.movieOutput startRecordingToOutputFileURL:videoURL recordingDelegate:self];
     self.sc_engine_isVideoRecording = YES;
+    [self sc_engine_sampleStabilization];
     [self sc_engine_fireHapticForEvent:@"videoStart"];
     [self sc_engine_broadcastState];
     // 看门狗：startRecording 只是「已提交」，真正开始写盘要等系统回调。
