@@ -228,6 +228,66 @@ static void SCInstallShutterMuteHook(void) {
     }
 }
 
+#pragma mark - 播放器层提示音拦截
+
+// AudioServices 那两条口只管「系统音效」；微信这类 App 的通知音在 SpringBoard 里
+// 是用 AVAudioPlayer 放的（SBSoundController 也是走它），所以要在播放器层再拦一道。
+static BOOL (*SCOriginalPlayerPlay)(id, SEL);
+static BOOL (*SCOriginalPlayerPlayAtTime)(id, SEL, NSTimeInterval);
+
+static BOOL SCAVPlayerShouldMute(id player) {
+    if (!SCRecordingMutesAlerts()) {
+        return NO;
+    }
+    @try {
+        // 来电铃声/闹钟这类是长音频或无限循环，必须放行，否则会漏接电话
+        double duration = [[player valueForKey:@"duration"] doubleValue];
+        NSInteger loops = [[player valueForKey:@"numberOfLoops"] integerValue];
+        if (loops < 0 || duration > 10.0) {
+            return NO;
+        }
+    } @catch (NSException *exception) {
+    }
+    return YES;
+}
+
+static BOOL SCPlayerPlay(id self, SEL _cmd) {
+    if (SCAVPlayerShouldMute(self)) {
+        SCDiagNote(@"alertGate", @"已拦下提示音（播放器）");
+        return NO;
+    }
+    return SCOriginalPlayerPlay ? SCOriginalPlayerPlay(self, _cmd) : NO;
+}
+
+static BOOL SCPlayerPlayAtTime(id self, SEL _cmd, NSTimeInterval when) {
+    if (SCAVPlayerShouldMute(self)) {
+        SCDiagNote(@"alertGate", @"已拦下提示音（播放器定时）");
+        return NO;
+    }
+    return SCOriginalPlayerPlayAtTime ? SCOriginalPlayerPlayAtTime(self, _cmd, when) : NO;
+}
+
+static void SCInstallAlertPlayerHook(void) {
+    if (SCOriginalPlayerPlay) {
+        return;
+    }
+    Class playerClass = objc_getClass("AVAudioPlayer");
+    if (playerClass) {
+        Method playMethod = class_getInstanceMethod(playerClass, @selector(play));
+        if (playMethod) {
+            SCOriginalPlayerPlay = (BOOL (*)(id, SEL))method_setImplementation(playMethod, (IMP)SCPlayerPlay);
+        }
+        SEL atTimeSelector = NSSelectorFromString(@"playAtTime:");
+        Method atTimeMethod = class_getInstanceMethod(playerClass, atTimeSelector);
+        if (atTimeMethod) {
+            SCOriginalPlayerPlayAtTime = (BOOL (*)(id, SEL, NSTimeInterval))method_setImplementation(atTimeMethod, (IMP)SCPlayerPlayAtTime);
+        }
+    }
+    if (SCOriginalPlayerPlay) {
+        SCDiagNote(@"alertGate", @"提示音拦截已接管（系统音效+播放器）");
+    }
+}
+
 #pragma mark - 动作分发
 
 // 「播放音视频时禁用」用 SpringBoard 自己的播放状态判断，拿不到就当没在播
@@ -770,6 +830,11 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
         @try {
             SCInstallShutterMuteHook();
+        } @catch (NSException *exception) {
+        }
+
+        @try {
+            SCInstallAlertPlayerHook();
         } @catch (NSException *exception) {
         }
 
