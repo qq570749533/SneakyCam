@@ -8,6 +8,25 @@
 #import <math.h>
 #import <errno.h>
 
+// 一页有四十多个 cell，每个都会问一次取值；这里合并成一次读盘，
+// 改完设置立刻失效，所以界面上看到的仍是最新值
+static NSDictionary *SCPrefsCache;
+static NSTimeInterval SCPrefsCacheStamp;
+
+static NSDictionary *SCPrefsCached(void) {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (SCPrefsCache && SCPrefsCacheStamp > 0 && now - SCPrefsCacheStamp < 0.4) {
+        return SCPrefsCache;
+    }
+    SCPrefsCache = SCReadPreferences() ?: @{};
+    SCPrefsCacheStamp = now;
+    return SCPrefsCache;
+}
+
+static void SCPrefsCacheInvalidate(void) {
+    SCPrefsCacheStamp = 0;
+}
+
 @interface SCRootListController : PSListController <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic, strong) NSTimer *scRecentTimer;
 @end
@@ -24,13 +43,13 @@
     }
     if ([key isEqualToString:@"StatusBarIndicatorOffsetX"] ||
         [key isEqualToString:@"StatusBarIndicatorOffsetY"]) {
-        id raw = SCReadPreferences()[key];
+        id raw = SCPrefsCached()[key];
         double value = [raw isKindOfClass:[NSNumber class]]
                            ? [raw doubleValue]
                            : ([key hasSuffix:@"Y"] ? 0.05 : 0.5);
         return @(lround(MAX(0.0, MIN(1.0, value)) * 1000.0));
     }
-    id v=SCReadPreferences()[key]; return v ?: s.properties[@"default"];
+    id v=SCPrefsCached()[key]; return v ?: s.properties[@"default"];
 }
 
 #pragma mark - 最近操作
@@ -126,6 +145,7 @@
 
 - (void)setPreferenceValue:(id)v specifier:(PSSpecifier *)s {
     NSString *key=s.properties[@"key"];
+    SCPrefsCacheInvalidate();
     if ([key isEqualToString:@"StatusBarIndicatorOffsetX"] ||
         [key isEqualToString:@"StatusBarIndicatorOffsetY"]) {
         double permille = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 500.0;
@@ -156,7 +176,7 @@
 }
 
 - (void)sc_editOffsetForKey:(NSString *)key title:(NSString *)title {
-    NSDictionary *prefs = SCReadPreferences() ?: @{};
+    NSDictionary *prefs = SCPrefsCached() ?: @{};
     double current = [prefs[key] isKindOfClass:[NSNumber class]]
                          ? [prefs[key] doubleValue]
                          : (key.length && [key hasSuffix:@"Y"] ? 0.05 : 0.5);
@@ -185,6 +205,7 @@
         }
         double value = MAX(0.0, MIN(1000.0, permille)) / 1000.0;
         SCWritePreference(key, @(value));
+        SCPrefsCacheInvalidate();
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                             CFSTR("com.spark.SneakyCam"), NULL, NULL, YES);
         [weakSelf sc_syncOffsetSpecifierForKey:key value:value];
@@ -239,7 +260,7 @@
 }
 
 - (void)testHaptic:(PSSpecifier *)specifier {
-    NSInteger strength = [SCReadPreferences()[@"HapticStrength"] integerValue];
+    NSInteger strength = [SCPrefsCached()[@"HapticStrength"] integerValue];
     UIImpactFeedbackStyle style = UIImpactFeedbackStyleMedium;
     if (strength <= 0) style = UIImpactFeedbackStyleLight;
     else if (strength >= 2) style = UIImpactFeedbackStyleHeavy;
@@ -254,7 +275,7 @@
 #pragma mark - 诊断
 
 - (void)showDiagnostics:(PSSpecifier *)specifier {
-    NSDictionary *prefs = SCReadPreferences();
+    NSDictionary *prefs = SCPrefsCached();
     NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/tmp/SneakyCam.diag.plist"];
 
     #define SC_PREF_BOOL(k, d) ([prefs[k] isKindOfClass:[NSNumber class]] ? [prefs[k] boolValue] : (d))

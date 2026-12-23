@@ -157,6 +157,10 @@ static void SCEngineInstallIndicatorHook(Class cls, SEL selector, IMP replacemen
     if (!method) {
         return;
     }
+    IMP current = method_getImplementation(method);
+    if (current == replacement) {
+        return;
+    }
     *original = method_setImplementation(method, replacement);
 }
 
@@ -237,6 +241,16 @@ static NSString *SCEngineIndicatorProcessName(void) {
 }
 
 - (void)sc_engine_install {
+    static BOOL started = NO;
+    if (started) {
+        return;
+    }
+    started = YES;
+    [self sc_engine_installHooksWithAttempt:0];
+}
+
+// 有些 SB 类在启动早期还没加载：有限次重试，装齐就停，不做常驻轮询
+- (void)sc_engine_installHooksWithAttempt:(NSInteger)attempt {
     NSString *processName = SCEngineIndicatorProcessName();
     BOOL isSpringBoard = [processName isEqualToString:@"SpringBoard"] ||
                          [processName isEqualToString:@"com.apple.springboard"];
@@ -250,8 +264,7 @@ static NSString *SCEngineIndicatorProcessName(void) {
         }
     }
 
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    {
         // atLocation 那个参数是整数，不是对象
         Class managerClass = NSClassFromString(@"SBRecordingIndicatorManager");
         SCEngineInstallIndicatorHook(
@@ -318,7 +331,17 @@ static NSString *SCEngineIndicatorProcessName(void) {
             (IMP *)&SCEngineOriginalSBRecentCameraAndMicrophoneActivityAttributions);
 
         [self sc_engine_installKVO];
-    });
+    }
+
+    BOOL complete = NSClassFromString(@"SBRecordingIndicatorManager") != nil &&
+                    NSClassFromString(@"SBRecordingIndicatorViewController") != nil;
+    if (!complete && attempt < 5) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+                           [weakSelf sc_engine_installHooksWithAttempt:attempt + 1];
+                       });
+    }
 }
 
 @end
