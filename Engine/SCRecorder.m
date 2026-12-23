@@ -163,6 +163,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_restabilizeAfterCameraSwitch:(NSInteger)attempt;
 - (void)sc_engine_upgradePhotoOutputIfNeeded;
 - (void)sc_engine_restoreFormatForStabilizationOff;
+- (NSInteger)sc_engine_bestStabilizationModeForDevice:(AVCaptureDevice *)device;
+- (NSString *)sc_engine_stabilizationModeName:(NSInteger)mode;
 - (BOOL)sc_engine_negotiateStabilizationPresetForSession:(AVCaptureSession *)session
                                                   device:(AVCaptureDevice *)device;
 - (void)sc_engine_muteRingerForRecording;
@@ -661,13 +663,12 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     }
     // 开了防抖就让它真正生效：当前档位拿不到电影级防抖时，自动换一个支持的格式/帧率
     if (!self.movieOutput.isRecording) {
+        // 先补挂拍照输出：它会 commitConfiguration，而 commit 会清空连接的防抖设置，
+        // 必须在设防抖之前做，否则刚设好就被重置，active 永远 Off
+        [self sc_engine_upgradePhotoOutputIfNeeded];
         [self sc_engine_negotiateStabilizationForConnection:connection];
     }
     [self sc_engine_applyVideoStabilizationToOutput:output];
-    if (!self.movieOutput.isRecording) {
-        // 降档后 4K 时挂不上的全分辨率拍照输出，这时通常能挂上了
-        [self sc_engine_upgradePhotoOutputIfNeeded];
-    }
     AVCaptureVideoStabilizationMode active = connection.activeVideoStabilizationMode;
     if (active == AVCaptureVideoStabilizationModeOff && !self.movieOutput.isRecording) {
         // 上一次判定可能还没稳定，再强行协商一次再读
@@ -699,51 +700,72 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCDiagNote(@"stabilizationActive", name);
 }
 
+- (NSInteger)sc_engine_bestStabilizationModeForDevice:(AVCaptureDevice *)device {
+    if (!device) {
+        return 0;
+    }
+    // 3=CinematicExtended（iPhone 14 动作模式）2=Cinematic 1=Standard
+    AVCaptureDeviceFormat *format = device.activeFormat;
+    if (![format respondsToSelector:@selector(isVideoStabilizationModeSupported:)]) {
+        return 0;
+    }
+    NSInteger modes[] = {3, 2, 1};
+    for (int i = 0; i < 3; i++) {
+        NSInteger mode = modes[i];
+        if ([(id)format isVideoStabilizationModeSupported:(AVCaptureVideoStabilizationMode)mode]) {
+            return mode;
+        }
+    }
+    return 0;
+}
+
+- (NSString *)sc_engine_stabilizationModeName:(NSInteger)mode {
+    return mode == 3 ? @"电影级扩展" : (mode == 2 ? @"电影级" : (mode == 1 ? @"标准" : @"无"));
+}
+
 - (BOOL)sc_engine_negotiateStabilizationPresetForSession:(AVCaptureSession *)session
                                                   device:(AVCaptureDevice *)device {
-    if (!session || !self.movieOutput) {
+    if (!session || !device || !self.movieOutput) {
         return NO;
     }
     NSArray<NSString *> *ladder = @[AVCaptureSessionPreset3840x2160,
                                     AVCaptureSessionPreset1920x1080,
                                     AVCaptureSessionPreset1280x720];
     NSString *preferred = self.forcedPreset ?: [self sc_engine_presetFromQuality];
-    NSUInteger start = 0;
+    NSUInteger begin = 0;
     if (preferred) {
         NSUInteger index = [ladder indexOfObject:preferred];
         if (index != NSNotFound) {
-            start = index;
+            begin = index;
         }
     }
-    BOOL ok = NO;
-    for (NSUInteger i = start; i < ladder.count; i++) {
+    for (NSUInteger i = begin; i < ladder.count; i++) {
         if (![session canSetSessionPreset:ladder[i]]) {
             continue;
         }
         session.sessionPreset = ladder[i];
-        AVCaptureConnection *connection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
-        if (connection &&
-            [self sc_engine_connection:connection
-                   supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
-            ok = YES;
+        NSInteger mode = [self sc_engine_bestStabilizationModeForDevice:device];
+        if (mode > 0) {
             SCDiagNote(@"stabilizationTier",
-                       [NSString stringWithFormat:@"防抖优先：会话档位 %@", ladder[i]]);
-            break;
+                       [NSString stringWithFormat:@"防抖优先：%@ / %@",
+                        ladder[i], [self sc_engine_stabilizationModeName:mode]]);
+            return YES;
         }
     }
-    if (!ok) {
-        // preset 模式全都不支持防抖，退回原来的自定格式，至少保住高画质/高帧率
-        self.stabilizationPresetMode = NO;
-        if ([session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
-            session.sessionPreset = AVCaptureSessionPresetInputPriority;
-        }
-        AVCaptureDeviceFormat *best = [self sc_engine_bestFormatForDevice:device];
-        if (best) {
-            [self sc_engine_applyVideoFormat:best toDevice:device];
-        }
-        SCDiagNote(@"stabilizationTier", @"preset 档位都不给防抖，已回到自定格式");
+    // 所有预设档位的格式都不给防抖：退回用户自定格式，至少保住画质/帧率
+    self.stabilizationPresetMode = NO;
+    if ([session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+        session.sessionPreset = AVCaptureSessionPresetInputPriority;
     }
-    return ok;
+    AVCaptureDeviceFormat *best = [self sc_engine_bestFormatForDevice:device];
+    if (best) {
+        [self sc_engine_applyVideoFormat:best toDevice:device];
+    }
+    NSInteger mode = [self sc_engine_bestStabilizationModeForDevice:device];
+    SCDiagNote(@"stabilizationTier",
+               [NSString stringWithFormat:@"各档位都不支持防抖（当前格式支持：%@）",
+                [self sc_engine_stabilizationModeName:mode]]);
+    return NO;
 }
 
 - (void)sc_engine_restabilizeAfterCameraSwitch:(NSInteger)attempt {
@@ -1039,16 +1061,23 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                     }
                 }
             }
-            AVCaptureVideoStabilizationMode candidates[] = {
-                AVCaptureVideoStabilizationModeCinematic,
-                AVCaptureVideoStabilizationModeAuto,
-                AVCaptureVideoStabilizationModeStandard,
-            };
-            AVCaptureVideoStabilizationMode picked = AVCaptureVideoStabilizationModeOff;
-            for (int i = 0; i < 3; i++) {
-                if ([self sc_engine_connection:connection supportsStabilization:candidates[i]]) {
-                    picked = candidates[i];
-                    break;
+            AVCaptureDevice *pickDevice = [self sc_engine_deviceForConnection:connection];
+            NSInteger bestMode = [self sc_engine_bestStabilizationModeForDevice:pickDevice];
+            AVCaptureVideoStabilizationMode picked =
+                bestMode == 3 ? (AVCaptureVideoStabilizationMode)3
+                : (bestMode == 2 ? AVCaptureVideoStabilizationModeCinematic
+                : (bestMode == 1 ? AVCaptureVideoStabilizationModeStandard
+                : AVCaptureVideoStabilizationModeOff));
+            if (picked == AVCaptureVideoStabilizationModeOff &&
+                [self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]) {
+                picked = AVCaptureVideoStabilizationModeAuto;
+            }
+            // 「可用即防抖」老开关一起打开，个别系统只看这个
+            if ([connection respondsToSelector:@selector(setEnablesVideoStabilizationWhenAvailable:)]) {
+                @try {
+                    [(id)connection setEnablesVideoStabilizationWhenAvailable:
+                        (picked != AVCaptureVideoStabilizationModeOff)];
+                } @catch (NSException *exception) {
                 }
             }
             connection.preferredVideoStabilizationMode = picked;
