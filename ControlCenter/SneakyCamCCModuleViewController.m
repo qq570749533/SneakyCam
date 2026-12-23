@@ -150,8 +150,9 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     b.layer.cornerRadius = 14.0;
     b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    // 白色描边 0.5pt，四种状态、开关态都保持同一套描边
+    b.layer.borderWidth = 0.5;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.5].CGColor;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:b];
     return b;
@@ -184,7 +185,7 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
 
     // 总开关：展开态里也能直接开 / 关，做成与两侧同尺寸的卡片，仅保留电源图标 + 状态文案
     _masterButton = [self cardButtonWithAction:@selector(toggle:)];
-    _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     _masterGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"power" withConfiguration:big]];
     _masterGlyph.contentMode = UIViewContentModeScaleAspectFit;
     [_masterButton addSubview:_masterGlyph];
@@ -279,7 +280,7 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     }
     UIColor *warm = [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0];
     UIColor *ink = [UIColor colorWithWhite:0.10 alpha:1.0];
-    card.backgroundColor = active ? warm : [UIColor colorWithWhite:1.0 alpha:enabled ? 0.14 : 0.10];
+    card.backgroundColor = active ? warm : [UIColor colorWithWhite:1.0 alpha:0.14];
     glyph.tintColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:enabled ? 1.0 : 0.70];
     label.textColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:enabled ? 0.95 : 0.70];
 }
@@ -435,6 +436,12 @@ static BOOL SCTorchEngineOn(void) {
     SCPrefsInvalidate();
     notify_post(kSCEnabledChanged.UTF8String);
     notify_post(kSCStateChanged.UTF8String);
+    if (!enabled) {
+        // 关总开关后引擎会把录像收掉，面板先自己同步，别等状态文件
+        self.videoActive = NO;
+        self.torchActive = NO;
+        self.photoBusy = NO;
+    }
     // 单击开关给一下触感：系统音 1519 + 轻震，与动作按钮一致
     AudioServicesPlaySystemSound(1519);
     UIImpactFeedbackGenerator *haptic =

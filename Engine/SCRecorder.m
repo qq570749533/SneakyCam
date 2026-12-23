@@ -1142,6 +1142,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
 - (void)sc_engine_teardownSession {
     self.tearingDown = YES;
+    // 会话一销毁就绝对没有在录像，状态位与录制圆点都要跟着落回去
+    self.sc_engine_isVideoRecording = NO;
     @try {
         if (self.movieOutput.isRecording) {
             [self.movieOutput stopRecording];
@@ -1693,14 +1695,22 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
 // 总开关被关掉时调用：正在录就先停，再整体拆会话
 - (void)sc_engine_abortAll {
-    dispatch_async(self.sessionQueue, ^{
-        @try {
-            if (self.movieOutput.isRecording) {
-                [self.movieOutput stopRecording];
-            }
-            [self sc_engine_teardownSession];
-        } @catch (NSException *exception) {
+    // 关总开关等于「立刻收摊」：录像要按正常流程停下并广播状态，
+    // 否则控制中心面板的录像按钮会一直亮着
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.sc_engine_isVideoRecording) {
+            [self sc_engine_innerStopVideo];
         }
+        dispatch_async(self.sessionQueue, ^{
+            @try {
+                if (self.movieOutput.isRecording) {
+                    [self.movieOutput stopRecording];
+                }
+                [self sc_engine_teardownSession];
+                [self sc_engine_broadcastState];
+            } @catch (NSException *exception) {
+            }
+        });
     });
 }
 

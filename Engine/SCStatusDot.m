@@ -183,7 +183,8 @@ static void SCStatusDotObserver(CFNotificationCenterRef center,
 - (void)sc_dot_refresh {
     @try {
         SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
-        BOOL wanted = [config sc_engine_boolForKey:@"RecordingIndicator" defaultValue:NO] &&
+        BOOL wanted = [config sc_engine_isEnabled] &&
+                      [config sc_engine_boolForKey:@"RecordingIndicator" defaultValue:NO] &&
                       [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording];
         if (!wanted) {
             if (self.window) {
@@ -241,9 +242,12 @@ static void SCStatusDotObserver(CFNotificationCenterRef center,
     } @catch (NSException *exception) {
     }
 
+    // 同时盯引擎的状态广播：关总开关、异常收摊时也能第一时间把圆点收掉
     for (NSString *note in @[@"com.spark.SneakyCam.preferences-changed",
                              @"com.spark.SneakyCam",
-                             @"com.spark.SneakyCam.enabledchanged"]) {
+                             @"com.spark.SneakyCam.enabledchanged",
+                             @"com.spark.SneakyCam.videostate",
+                             @"com.spark.SneakyCam.statechanged"]) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         (__bridge const void *)self,
                                         SCStatusDotObserver,
