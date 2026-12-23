@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)sc_engine_restoreRingerIfInterrupted;
 
+// 录像期间由控制中心调过来：设置手电筒档位（0 表示关）
+- (BOOL)sc_engine_setRecordingTorchLevel:(float)level;
+
 @end
 
 NS_ASSUME_NONNULL_END

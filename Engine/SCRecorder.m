@@ -867,6 +867,50 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     SCDiagNote(@"ringerMute", @"上次录像异常退出，响铃音量已恢复");
 }
 
+- (BOOL)sc_engine_setRecordingTorchLevel:(float)level {
+    if (!self.sc_engine_isVideoRecording) {
+        return NO;
+    }
+    if (![self sc_engine_cfgBool:@"torchDuringVideo" def:NO]) {
+        return NO;
+    }
+    AVCaptureDevice *device = self.videoInput.device;
+    if (!device || !device.hasTorch) {
+        return NO;
+    }
+    NSError *error = nil;
+    if (![device lockForConfiguration:&error]) {
+        SCDiagNote(@"torchVideo", @"手电筒加锁失败");
+        return NO;
+    }
+    BOOL ok = NO;
+    @try {
+        if (level <= 0.0f) {
+            device.torchMode = AVCaptureTorchModeOff;
+            ok = YES;
+            SCDiagNote(@"torchVideo", @"录像中手电筒已关");
+        } else if ([device isTorchModeSupported:AVCaptureTorchModeOn]) {
+            float clamped = level;
+            if (clamped > 1.0f) {
+                clamped = 1.0f;
+            }
+            if (clamped < 0.05f) {
+                clamped = 0.05f;
+            }
+            ok = [device setTorchModeOnWithLevel:clamped error:&error];
+            SCDiagNote(@"torchVideo",
+                       ok ? [NSString stringWithFormat:@"录像中手电筒已开 %d%%", (int)llround(clamped * 100)]
+                          : [NSString stringWithFormat:@"录像中开手电筒失败 %@",
+                             error.localizedDescription ?: @"?"]);
+        } else {
+            SCDiagNote(@"torchVideo", @"当前档位不支持手电筒（帧率过高时会这样）");
+        }
+    } @catch (NSException *exception) {
+    }
+    [device unlockForConfiguration];
+    return ok;
+}
+
 - (void)sc_engine_applyTorchForRecording {
     AVCaptureDevice *device = self.videoInput.device;
     if (!device || !device.hasTorch || device.position != AVCaptureDevicePositionBack) {

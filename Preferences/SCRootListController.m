@@ -340,6 +340,9 @@ static void SCPrefsCacheInvalidate(void) {
         if (bundleVersion.length > 0) {
             [text appendFormat:@"插件版本：%@\n", bundleVersion];
         }
+        if (diag[@"torchHook"]) {
+            [text appendFormat:@"手电筒接管：%@\n", diag[@"torchHook"]];
+        }
         if (diag[@"torchVideo"]) {
             [text appendFormat:@"录像手电筒：%@\n", diag[@"torchVideo"]];
         }
