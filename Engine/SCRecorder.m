@@ -55,7 +55,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     return AVCaptureVideoOrientationPortrait;
 }
 
-@interface SCEngineRecorder () <AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate>
+@interface SCEngineRecorder () <AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate, AVCaptureVideoDataOutputSampleBufferDelegate>
 
 @property (nonatomic, strong) dispatch_queue_t sessionQueue;
 @property (nonatomic, strong) AVCaptureSession *session;
@@ -84,6 +84,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, strong) AVCapturePhotoOutput *videoPhotoOutput;
 @property (nonatomic, strong) AVCaptureStillImageOutput *videoStillOutput;
 @property (nonatomic, assign) BOOL videoPhotoDisabled;
+@property (nonatomic, strong) AVCaptureVideoDataOutput *videoFrameOutput;
+@property (nonatomic, assign) BOOL snapshotRequested;
+@property (nonatomic, assign) BOOL photoCaptureInFlight;
+@property (nonatomic, assign) NSTimeInterval photoCaptureStartedAt;
 @property (nonatomic, assign) BOOL torchWasOnBeforeRecord;
 @property (nonatomic, assign) BOOL ringerMuted;
 @property (nonatomic, assign) BOOL torchOnInRecording;
@@ -136,6 +140,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput;
 - (void)sc_engine_firePhotoOutput:(AVCapturePhotoOutput *)photoOutput attempt:(NSInteger)attempt;
 - (void)sc_engine_recoverVideoPhotoOutput;
+- (BOOL)sc_engine_attachFrameSnapshotOutput:(AVCaptureSession *)session;
+- (void)sc_engine_saveSnapshotFromSampleBuffer:(CMSampleBufferRef)sampleBuffer;
 - (id)sc_engine_videoCaptureOutput;
 - (void)sc_engine_fireStillImageOutput:(AVCaptureStillImageOutput *)stillOutput;
 - (void)sc_engine_innerCapturePhoto;
@@ -1106,6 +1112,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 
     self.videoPhotoOutput = nil;
     self.videoStillOutput = nil;
+    self.videoFrameOutput = nil;
+    self.snapshotRequested = NO;
+    self.photoCaptureInFlight = NO;
     self.videoPhotoDisabled = NO;
     if (withMovieOutput && [self sc_engine_cfgBool:@"photoDuringVideo" def:NO]) {
         // 录像中拍照：提前把照片输出挂在同一个会话上，避免录制中途改会话导致掉帧。
@@ -1120,7 +1129,13 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             if ([session canAddOutput:stillOutput]) {
                 [session addOutput:stillOutput];
                 self.videoStillOutput = stillOutput;
+            } else {
+                // 4K/防抖把拍照输出彻底占满时，改用视频帧快照：绝不中断录像
+                [self sc_engine_attachFrameSnapshotOutput:session];
             }
+        }
+        if (!self.videoPhotoOutput && !self.videoStillOutput && !self.videoFrameOutput) {
+            [self sc_engine_attachFrameSnapshotOutput:session];
         }
     }
 
@@ -1163,6 +1178,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     self.movieOutput = nil;
     self.videoPhotoOutput = nil;
     self.videoStillOutput = nil;
+    self.videoFrameOutput = nil;
+    self.snapshotRequested = NO;
+    self.photoCaptureInFlight = NO;
     self.videoFinalizing = NO;
     self.videoSegments = nil;
     self.currentSegmentURL = nil;
@@ -1764,7 +1782,21 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
         id captureOutput = [self sc_engine_videoCaptureOutput];
         if (!captureOutput) {
-            SCDiagNote(@"photoFail", @"录像会话挂不上拍照输出（采集服务未响应，重开一次录像再试）");
+            if (self.videoFrameOutput) {
+                self.snapshotRequested = YES;
+                SCDiagNote(@"photoFire", @"录像中拍照走视频帧截帧");
+                [self sc_engine_fireHapticForEvent:@"photo"];
+                // 1.2 秒还没截到就报失败，别让面板按钮一直转
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                               self.sessionQueue, ^{
+                    if (self.snapshotRequested) {
+                        self.snapshotRequested = NO;
+                        SCDiagNote(@"photoFail", @"截帧超时（画面没送到）");
+                    }
+                });
+                return;
+            }
+            SCDiagNote(@"photoFail", @"本次录像没挂上拍照输出（重开一次录像再试）");
             return;
         }
         if ([captureOutput isKindOfClass:[AVCapturePhotoOutput class]]) {
@@ -1860,72 +1892,91 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 }
 
 - (id)sc_engine_videoCaptureOutput {
+    // 录像过程中一律不改会话结构：录制中去加输出正是「有时能拍、有时拍不了」的根源
     if (self.videoPhotoOutput) {
         return self.videoPhotoOutput;
     }
     if (self.videoStillOutput) {
         return self.videoStillOutput;
     }
-    AVCaptureSession *session = self.session;
-    if (!session.isRunning) {
-        return nil;
-    }
-
-    // 1) 优先照片输出；被拒通常是 4K/防抖占满带宽（曾整段失效过就直接跳到静态输出）
-    if (self.videoPhotoDisabled) {
-        AVCaptureStillImageOutput *stillOnly = [[AVCaptureStillImageOutput alloc] init];
-        stillOnly.outputSettings = @{AVVideoCodecKey : AVVideoCodecJPEG};
-        if ([self sc_engine_attachOutput:stillOnly toSession:session]) {
-            self.videoStillOutput = stillOnly;
-            return stillOnly;
-        }
-        return nil;
-    }
-    AVCapturePhotoOutput *photoOutput = [[AVCapturePhotoOutput alloc] init];
-    if ([self sc_engine_attachOutput:photoOutput toSession:session]) {
-        self.videoPhotoOutput = photoOutput;
-        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂照片输出成功");
-        return photoOutput;
-    }
-    // 2) 退回静态照片输出：与录像共用视频管线，占用低，4K/防抖下一般仍可挂上
-    AVCaptureStillImageOutput *stillOutput = [[AVCaptureStillImageOutput alloc] init];
-    stillOutput.outputSettings = @{AVVideoCodecKey : AVVideoCodecJPEG};
-    if ([self sc_engine_attachOutput:stillOutput toSession:session]) {
-        self.videoStillOutput = stillOutput;
-        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂静态照片输出成功");
-        return stillOutput;
-    }
-    // 3) 还不行就临时关掉防抖再挂一次（挂上后尽量恢复）
-    AVCaptureConnection *movieConnection = [self.movieOutput connectionWithMediaType:AVMediaTypeVideo];
-    NSInteger previousStabilization = movieConnection.preferredVideoStabilizationMode;
-    BOOL changedStabilization = NO;
-    if (movieConnection.isVideoStabilizationSupported &&
-        previousStabilization != AVCaptureVideoStabilizationModeOff) {
-        movieConnection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
-        changedStabilization = YES;
-    }
-    BOOL attached = [self sc_engine_attachOutput:photoOutput toSession:session];
-    if (attached) {
-        self.videoPhotoOutput = photoOutput;
-    } else {
-        attached = [self sc_engine_attachOutput:stillOutput toSession:session];
-        if (attached) {
-            self.videoStillOutput = stillOutput;
-        }
-    }
-    if (changedStabilization) {
-        movieConnection.preferredVideoStabilizationMode = previousStabilization;
-        // 临时让位之后把防抖重新接回去，别让拍照输出把它永久顶掉
-        if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
-            [self sc_engine_finalizeStabilizationAttempt:0];
-        }
-    }
-    if (attached) {
-        SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂拍照输出成功（临时让位防抖）");
-        return self.videoPhotoOutput ?: self.videoStillOutput;
-    }
-    SCDiagNote(@"photoDuringVideoAttach", @"录像中补挂拍照输出失败");
     return nil;
+}
+
+- (BOOL)sc_engine_attachFrameSnapshotOutput:(AVCaptureSession *)session {
+    if (self.videoFrameOutput || !session) {
+        return NO;
+    }
+    AVCaptureVideoDataOutput *frameOutput = [[AVCaptureVideoDataOutput alloc] init];
+    frameOutput.videoSettings =
+        @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)};
+    frameOutput.alwaysDiscardsLateVideoFrames = YES;
+    if (![session canAddOutput:frameOutput]) {
+        SCDiagNote(@"photoDuringVideoAttach", @"视频帧快照也挂不上");
+        return NO;
+    }
+    [session addOutput:frameOutput];
+    [frameOutput setSampleBufferDelegate:self queue:self.sessionQueue];
+    self.videoFrameOutput = frameOutput;
+    SCDiagNote(@"photoDuringVideoAttach", @"已挂视频帧快照（录像中拍照走画面截帧）");
+    return YES;
+}
+
+- (void)sc_engine_saveSnapshotFromSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+    CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pixelBuffer) {
+        SCDiagNote(@"photoSaveFail", @"截帧失败（没有画面）");
+        return;
+    }
+    CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
+    if (!ciImage) {
+        SCDiagNote(@"photoSaveFail", @"截帧失败（画面不可读）");
+        return;
+    }
+    static CIContext *context = nil;
+    if (!context) {
+        context = [CIContext contextWithOptions:nil];
+    }
+    CGImageRef cgImage = [context createCGImage:ciImage fromRect:ciImage.extent];
+    if (!cgImage) {
+        SCDiagNote(@"photoSaveFail", @"截帧失败（转图失败）");
+        return;
+    }
+    AVCaptureVideoOrientation orientation = SCEngineCurrentVideoOrientation();
+    UIImageOrientation imageOrientation = UIImageOrientationRight;
+    if (orientation == AVCaptureVideoOrientationLandscapeLeft) {
+        imageOrientation = UIImageOrientationUp;
+    } else if (orientation == AVCaptureVideoOrientationLandscapeRight) {
+        imageOrientation = UIImageOrientationDown;
+    } else if (orientation == AVCaptureVideoOrientationPortraitUpsideDown) {
+        imageOrientation = UIImageOrientationLeft;
+    }
+    UIImage *image = [UIImage imageWithCGImage:cgImage scale:1.0 orientation:imageOrientation];
+    CGImageRelease(cgImage);
+    NSData *jpeg = UIImageJPEGRepresentation(image, 0.95);
+    NSURL *photoURL = [self sc_engine_outputURLForType:@"photo" ext:@"jpg"];
+    if (jpeg.length > 0 && photoURL && [jpeg writeToFile:photoURL.path atomically:YES]) {
+        SCEngineFixOwnership(photoURL.path);
+        SCDiagNote(@"photoSaved", photoURL.lastPathComponent);
+        if ([self sc_engine_cfgBool:@"saveToPhotos" def:NO]) {
+            [self sc_engine_savePhotoToLibrary:photoURL completion:^(BOOL success) {
+                if (success) {
+                    [[NSFileManager defaultManager] removeItemAtURL:photoURL error:nil];
+                }
+            }];
+        }
+    } else {
+        SCDiagNote(@"photoSaveFail", @"截帧写盘失败");
+    }
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output
+    didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+           fromConnection:(AVCaptureConnection *)connection {
+    if (output != self.videoFrameOutput || !self.snapshotRequested) {
+        return;
+    }
+    self.snapshotRequested = NO;
+    [self sc_engine_saveSnapshotFromSampleBuffer:sampleBuffer];
 }
 
 - (BOOL)sc_engine_attachOutput:(AVCaptureOutput *)output toSession:(AVCaptureSession *)session {
@@ -1952,8 +2003,11 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         connection.videoOrientation = SCEngineCurrentVideoOrientation();
     }
     self.currentPhotoURL = [self sc_engine_outputURLForType:@"photo" ext:@"jpg"];
+    self.photoCaptureInFlight = YES;
+    self.photoCaptureStartedAt = [NSDate date].timeIntervalSince1970;
     [stillOutput captureStillImageAsynchronouslyFromConnection:connection
                                             completionHandler:^(CMSampleBufferRef imageBuffer, NSError *error) {
+        self.photoCaptureInFlight = NO;
         NSData *photoData = imageBuffer ? [AVCaptureStillImageOutput jpegStillImageNSDataRepresentation:imageBuffer] : nil;
         NSURL *photoURL = [self.currentPhotoURL copy];
         dispatch_async(self.sessionQueue, ^{
@@ -1992,11 +2046,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
     // 连按或上一张还没处理完时，photoOutput 会拒收；短暂等一下再发，别直接丢掉这一次拍照
-    BOOL busy = NO;
-    @try {
-        busy = [[photoOutput valueForKey:@"isCapturingPhoto"] boolValue];
-    } @catch (NSException *exception) {
-    }
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    BOOL busy = self.photoCaptureInFlight &&
+                (now - self.photoCaptureStartedAt) < 1.5 &&
+                self.videoPhotoOutput == photoOutput;
     if (busy && attempt < 3) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)),
                        self.sessionQueue, ^{
@@ -2039,6 +2092,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     }
     @try {
+        self.photoCaptureInFlight = YES;
+        self.photoCaptureStartedAt = [NSDate date].timeIntervalSince1970;
         [photoOutput capturePhotoWithSettings:settings delegate:self];
         SCDiagNote(@"photoFire", @"已发起拍照");
     } @catch (NSException *exception) {
@@ -2084,6 +2139,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (void)captureOutput:(AVCapturePhotoOutput *)output
     didFinishProcessingPhoto:(AVCapturePhoto *)photo
                        error:(NSError *)error {
+    self.photoCaptureInFlight = NO;
     NSURL *photoURL = self.currentPhotoURL;
     NSData *photoData = nil;
     if (photo && !error) {
