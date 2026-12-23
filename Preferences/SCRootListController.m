@@ -310,9 +310,6 @@
         if (diag[@"fmtApplyFail"]) {
             [text appendFormat:@"格式设置：%@\n", diag[@"fmtApplyFail"]];
         }
-        if (diag[@"fmtList"]) {
-            [text appendFormat:@"设备格式：%@\n", diag[@"fmtList"]];
-        }
         [text appendFormat:@"正在录制：%@\n", [self sc_liveRecording] ? @"是" : @"否"];
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];

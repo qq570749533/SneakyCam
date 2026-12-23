@@ -83,7 +83,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 // 录像会话里预挂的照片输出，用于「录像中拍照」
 @property (nonatomic, strong) AVCapturePhotoOutput *videoPhotoOutput;
 @property (nonatomic, strong) AVCaptureStillImageOutput *videoStillOutput;
-@property (nonatomic, assign) NSInteger videoStabilizationFallback;
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -106,7 +105,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (AVCaptureDeviceFormat *)sc_engine_bestFormatForDevice:(AVCaptureDevice *)device;
 - (NSInteger)sc_engine_bestFPSForFormat:(AVCaptureDeviceFormat *)format preferred:(NSInteger)preferred;
 - (void)sc_engine_applyVideoFormat:(AVCaptureDeviceFormat *)format toDevice:(AVCaptureDevice *)device;
-- (BOOL)sc_engine_tryStartRunning:(NSString *)eventName;
 - (void)sc_engine_applyTorchToDevice:(AVCaptureDevice *)device;
 - (void)sc_engine_disableTorchForDevice:(AVCaptureDevice *)device;
 - (BOOL)sc_engine_activateAudioSessionForRecording:(BOOL)playAndRecord;
@@ -480,20 +478,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
     }
 
-    // 诊断：只列各档位能到的最高帧率，够判断「设备有没有 240」即可
-    NSMutableOrderedSet<NSString *> *tiers = [NSMutableOrderedSet orderedSet];
-    for (AVCaptureDeviceFormat *format in device.formats) {
-        CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription);
-        NSInteger shortSide = MIN(dimensions.width, dimensions.height);
-        if (shortSide < 700) {
-            continue;
-        }
-        NSString *tier = shortSide >= 2000 ? @"4K" : (shortSide >= 1000 ? @"1080p" : @"720p");
-        [tiers addObject:[NSString stringWithFormat:@"%@@%ld", tier,
-                          (long)[self sc_engine_maxFPSForFormat:format]]];
-    }
-    SCDiagNote(@"fmtList", [[tiers array] componentsJoinedByString:@" "]);
-
     if (exactFormat) {
         return exactFormat;
     }
@@ -594,20 +578,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
         [device unlockForConfiguration];
     }
-}
-
-- (BOOL)sc_engine_tryStartRunning:(NSString *)eventName {
-    for (NSInteger attempt = 0; attempt < 3; attempt++) {
-        [self.session startRunning];
-        if (self.session.isRunning) {
-            if ([eventName hasPrefix:@"video"]) {
-                [self sc_engine_ensureHapticsAllowed];
-            }
-            return YES;
-        }
-        [NSThread sleepForTimeInterval:0.5];
-    }
-    return NO;
 }
 
 #pragma mark - 手电筒与音频会话

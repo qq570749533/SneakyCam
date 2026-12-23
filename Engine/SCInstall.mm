@@ -51,7 +51,8 @@ static BOOL SCIsSpringBoardProcess(void) {
 
 // 只保留这一份运行态文件，覆盖写、不追加，装完不再产生日志
 static NSString * const SCDiagPath = @"/var/tmp/SneakyCam.diag.plist";
-static void SCWriteDiagnostics(NSString *stage);
+static void SCDiagWriteNow(NSString *stage);
+static void SCScheduleDiagnostics(NSString *stage);
 static BOOL SCVolumeHooksInstalled;
 static NSInteger SCDiagPressUp, SCDiagPressDown;
 static NSString *SCDiagLastAction;
@@ -84,7 +85,7 @@ extern "C" void SCDiagNote(NSString *key, NSString *value) {
     @synchronized (SCDiagNotes()) {
         SCDiagNotes()[key] = text;
     }
-    SCWriteDiagnostics(@"note");
+    SCScheduleDiagnostics(@"note");
     // 拍照有结果（成功/失败）就告诉面板把高亮底色撤掉
     if ([key isEqualToString:@"photoSaved"] || [key isEqualToString:@"photoSaveFail"] ||
         [key isEqualToString:@"photoFail"]) {
@@ -97,7 +98,31 @@ extern "C" void SCDiagNote(NSString *key, NSString *value) {
     }
 }
 
-static void SCWriteDiagnostics(NSString *stage) {
+// 高频事件（按键、拍照回调）只更新内存，落盘交给后台串行队列合并执行，
+// 主线程不再为了诊断做 plist 写盘
+static dispatch_queue_t SCDiagQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.spark.SneakyCam.diag", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+static int SCDiagWriteScheduled;
+
+static void SCScheduleDiagnostics(NSString *stage) {
+    if (__atomic_exchange_n(&SCDiagWriteScheduled, 1, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    NSString *copy = [stage copy] ?: @"";
+    dispatch_async(SCDiagQueue(), ^{
+        __atomic_store_n(&SCDiagWriteScheduled, 0, __ATOMIC_RELEASE);
+        SCDiagWriteNow(copy);
+    });
+}
+
+static void SCDiagWriteNow(NSString *stage) {
     @try {
         SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
         NSMutableDictionary *info = [NSMutableDictionary dictionary];
@@ -268,7 +293,7 @@ static void SCDarwinNotification(CFNotificationCenterRef center,
     } else if ([note hasSuffix:@"ensure-hook"]) {
         @try {
             SCInstallVolumeHooks();
-            SCWriteDiagnostics(@"ensure-hook");
+            SCScheduleDiagnostics(@"ensure-hook");
         } @catch (NSException *exception) {
         }
     } else if ([note hasSuffix:@"enabledchanged"]) {
@@ -385,42 +410,85 @@ static void SCInstallURLHook(void) {
 
 #pragma mark - 音量键 hook
 
-static NSMutableDictionary<NSString *, NSValue *> *SCVolumeOriginals(void) {
-    static NSMutableDictionary<NSString *, NSValue *> *originals;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        originals = [NSMutableDictionary dictionary];
-    });
-    return originals;
+// 按下/抬起的原始 IMP 存在固定表里，按 class + SEL 线性查（不到 10 项），
+// 不再每次按键拼 NSString、也不走 @synchronized
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP original;
+} SCVolumeHookEntry;
+
+#define SC_VOLUME_MAX_HOOKS 16
+static SCVolumeHookEntry SCVolumeHookTable[SC_VOLUME_MAX_HOOKS];
+static int SCVolumeHookCount;
+static void (*SCVolumeFunnelOriginal)(id, SEL, BOOL);
+
+static SCVolumeHookEntry *SCVolumeHookLookup(id self, SEL _cmd) {
+    int count = __atomic_load_n(&SCVolumeHookCount, __ATOMIC_ACQUIRE);
+    if (count <= 0) {
+        return NULL;
+    }
+    Class cls = object_getClass(self);
+    for (int i = 0; i < count; i++) {
+        if (SCVolumeHookTable[i].sel != _cmd) {
+            continue;
+        }
+        for (Class candidate = cls; candidate; candidate = class_getSuperclass(candidate)) {
+            if (candidate == SCVolumeHookTable[i].cls) {
+                return &SCVolumeHookTable[i];
+            }
+        }
+    }
+    return NULL;
+}
+
+// 音量加/减的判定直接看 SEL 名字，零分配
+static BOOL SCVolumeSelectorIsUp(SEL selector) {
+    const char *name = sel_getName(selector);
+    if (!name) {
+        return NO;
+    }
+    return strstr(name, "Increase") || strstr(name, "volumeUp") ||
+           strstr(name, "VolumeUp") || strstr(name, "UpButton");
+}
+
+static BOOL SCVolumeHookInstall(Class cls, SEL selector, IMP replacement) {
+    if (!cls || !selector) {
+        return NO;
+    }
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) {
+        return NO;
+    }
+    int count = __atomic_load_n(&SCVolumeHookCount, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < count; i++) {
+        if (SCVolumeHookTable[i].cls == cls && SCVolumeHookTable[i].sel == selector) {
+            return YES;
+        }
+    }
+    if (count >= SC_VOLUME_MAX_HOOKS) {
+        return NO;
+    }
+    IMP previous = method_getImplementation(method);
+    method_setImplementation(method, replacement);
+    SCVolumeHookTable[count].cls = cls;
+    SCVolumeHookTable[count].sel = selector;
+    SCVolumeHookTable[count].original = previous;
+    __atomic_store_n(&SCVolumeHookCount, count + 1, __ATOMIC_RELEASE);
+    return YES;
 }
 
 static void SCVolumeButtonPressed(id self, SEL _cmd, id argument) {
-    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
-    void (*original)(id, SEL, id) = NULL;
-    @synchronized (originals) {
-        Class cls = object_getClass(self);
-        while (cls) {
-            NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(_cmd)];
-            NSValue *value = originals[key];
-            if (value) {
-                original = (void (*)(id, SEL, id))[value pointerValue];
-                break;
-            }
-            cls = class_getSuperclass(cls);
-        }
-    }
+    SCVolumeHookEntry *entry = SCVolumeHookLookup(self, _cmd);
     @try {
-        if (original) {
-            original(self, _cmd, argument);
+        if (entry && entry->original) {
+            ((void (*)(id, SEL, id))entry->original)(self, _cmd, argument);
         }
     } @catch (NSException *exception) {
     }
 
     @try {
-        NSString *selectorName = NSStringFromSelector(_cmd);
-        BOOL isUp = [selectorName containsString:@"Increase"] ||
-                    [selectorName containsString:@"volumeUp"] ||
-                    [selectorName containsString:@"UpButton"];
+        BOOL isUp = SCVolumeSelectorIsUp(_cmd);
         SCEngineGestureHandler *handler = [SCEngineGestureHandler sc_engine_sharedHandler];
         if (isUp) {
             SCDiagPressUp++;
@@ -429,40 +497,23 @@ static void SCVolumeButtonPressed(id self, SEL _cmd, id argument) {
             SCDiagPressDown++;
             [handler sc_engine_pressVolumeDownWithActions:self];
         }
-        SCWriteDiagnostics(@"press");
+        SCScheduleDiagnostics(@"press");
     } @catch (NSException *exception) {
     }
 }
 
 static void SCVolumeButtonReleased(id self, SEL _cmd, id argument) {
-    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
-    void (*original)(id, SEL, id) = NULL;
-    @synchronized (originals) {
-        Class cls = object_getClass(self);
-        while (cls) {
-            NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(_cmd)];
-            NSValue *value = originals[key];
-            if (value) {
-                original = (void (*)(id, SEL, id))[value pointerValue];
-                break;
-            }
-            cls = class_getSuperclass(cls);
-        }
-    }
+    SCVolumeHookEntry *entry = SCVolumeHookLookup(self, _cmd);
     @try {
-        if (original) {
-            original(self, _cmd, argument);
+        if (entry && entry->original) {
+            ((void (*)(id, SEL, id))entry->original)(self, _cmd, argument);
         }
     } @catch (NSException *exception) {
     }
 
     @try {
-        NSString *selectorName = NSStringFromSelector(_cmd);
-        BOOL isUp = [selectorName containsString:@"Increase"] ||
-                    [selectorName containsString:@"volumeUp"] ||
-                    [selectorName containsString:@"UpButton"];
         SCEngineGestureHandler *handler = [SCEngineGestureHandler sc_engine_sharedHandler];
-        if (isUp) {
+        if (SCVolumeSelectorIsUp(_cmd)) {
             [handler sc_engine_releaseVolumeUp];
         } else {
             [handler sc_engine_releaseVolumeDown];
@@ -472,19 +523,9 @@ static void SCVolumeButtonReleased(id self, SEL _cmd, id argument) {
 }
 
 static void SCVolumeButtonUpFunnel(id self, SEL _cmd, BOOL increase) {
-    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
-    void (*original)(id, SEL, BOOL) = NULL;
-    @synchronized (originals) {
-        NSString *key = [NSString stringWithFormat:@"%@|%@",
-                         NSStringFromClass(object_getClass(self)), NSStringFromSelector(_cmd)];
-        NSValue *value = originals[key];
-        if (value) {
-            original = (void (*)(id, SEL, BOOL))[value pointerValue];
-        }
-    }
     @try {
-        if (original) {
-            original(self, _cmd, increase);
+        if (SCVolumeFunnelOriginal) {
+            SCVolumeFunnelOriginal(self, _cmd, increase);
         }
     } @catch (NSException *exception) {
     }
@@ -499,44 +540,6 @@ static void SCVolumeButtonUpFunnel(id self, SEL _cmd, BOOL increase) {
     }
 }
 
-static BOOL SCHookVolumeReleaseSelector(Class cls, SEL selector) {
-    @try {
-        Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
-        if (!method) {
-            return NO;
-        }
-        NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
-        NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(selector)];
-        @synchronized (originals) {
-            if (!originals[key]) {
-                IMP previous = method_setImplementation(method, (IMP)SCVolumeButtonReleased);
-                originals[key] = [NSValue valueWithPointer:(void *)previous];
-            }
-        }
-        return YES;
-    } @catch (NSException *exception) {
-        return NO;
-    }
-}
-
-static void SCHookVolumeSelector(Class cls, SEL selector) {
-    if (!cls || !selector) {
-        return;
-    }
-    Method method = class_getInstanceMethod(cls, selector);
-    if (!method) {
-        return;
-    }
-    NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), NSStringFromSelector(selector)];
-    NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
-    @synchronized (originals) {
-        if (!originals[key]) {
-            originals[key] = [NSValue valueWithPointer:(void *)method_getImplementation(method)];
-            method_setImplementation(method, (IMP)SCVolumeButtonPressed);
-        }
-    }
-}
-
 static void SCInstallVolumeHooks(void) {
     if (SCVolumeHooksInstalled) {
         return;
@@ -547,31 +550,29 @@ static void SCInstallVolumeHooks(void) {
     // 装 hook 不再看总开关：开关只决定按下后要不要真动手，避免「先开关再装 hook」的时机问题
     Class actionsClass = NSClassFromString(@"SBVolumeHardwareButtonActions");
     if (actionsClass) {
-        SCHookVolumeSelector(actionsClass, @selector(volumeIncreasePressDownWithModifiers:));
-        SCHookVolumeSelector(actionsClass, @selector(volumeDecreasePressDownWithModifiers:));
+        SCVolumeHookInstall(actionsClass, @selector(volumeIncreasePressDownWithModifiers:),
+                            (IMP)SCVolumeButtonPressed);
+        SCVolumeHookInstall(actionsClass, @selector(volumeDecreasePressDownWithModifiers:),
+                            (IMP)SCVolumeButtonPressed);
         @try {
-            BOOL funnelRelease = NO;
             SEL funnel = @selector(_handleVolumeButtonUpForIncrease:);
             Method funnelMethod = class_getInstanceMethod(actionsClass, funnel);
+            BOOL releaseTracked = NO;
             if (funnelMethod) {
-                NSMutableDictionary<NSString *, NSValue *> *originals = SCVolumeOriginals();
-                NSString *key = [NSString stringWithFormat:@"%@|%@",
-                                 NSStringFromClass(actionsClass), NSStringFromSelector(funnel)];
-                @synchronized (originals) {
-                    if (!originals[key]) {
-                        IMP previous = method_setImplementation(funnelMethod, (IMP)SCVolumeButtonUpFunnel);
-                        originals[key] = [NSValue valueWithPointer:(void *)previous];
-                    }
-                }
-                funnelRelease = YES;
+                SCVolumeFunnelOriginal =
+                    (void (*)(id, SEL, BOOL))method_getImplementation(funnelMethod);
+                method_setImplementation(funnelMethod, (IMP)SCVolumeButtonUpFunnel);
+                releaseTracked = YES;
+            } else {
+                BOOL up = SCVolumeHookInstall(actionsClass,
+                                              @selector(volumeIncreasePressUpWithModifiers:),
+                                              (IMP)SCVolumeButtonReleased);
+                BOOL down = SCVolumeHookInstall(actionsClass,
+                                                @selector(volumeDecreasePressUpWithModifiers:),
+                                                (IMP)SCVolumeButtonReleased);
+                releaseTracked = up && down;
             }
-            BOOL upRelease = funnelRelease;
-            BOOL downRelease = funnelRelease;
-            if (!funnelRelease) {
-                upRelease = SCHookVolumeReleaseSelector(actionsClass, @selector(volumeIncreasePressUpWithModifiers:));
-                downRelease = SCHookVolumeReleaseSelector(actionsClass, @selector(volumeDecreasePressUpWithModifiers:));
-            }
-            [SCEngineGestureHandler sc_engine_sharedHandler].pressUpTrackingAvailable = upRelease && downRelease;
+            [SCEngineGestureHandler sc_engine_sharedHandler].pressUpTrackingAvailable = releaseTracked;
         } @catch (NSException *exception) {
         }
     }
@@ -581,31 +582,18 @@ static void SCInstallVolumeHooks(void) {
         if (!cls) {
             continue;
         }
-        for (NSString *selectorName in @[@"increaseVolumePressed", @"decreaseVolumePressed"]) {
-            SEL selector = NSSelectorFromString(selectorName);
-            if (class_getInstanceMethod(cls, selector)) {
-                SCHookVolumeSelector(cls, selector);
-            }
-        }
+        SCVolumeHookInstall(cls, @selector(increaseVolumePressed), (IMP)SCVolumeButtonPressed);
+        SCVolumeHookInstall(cls, @selector(decreaseVolumePressed), (IMP)SCVolumeButtonPressed);
     }
 
     Class springBoardClass = NSClassFromString(@"SpringBoard");
     if (springBoardClass) {
-        NSDictionary<NSString *, NSNumber *> *selectors = @{
-            @"handleVolumeDown:": @1,
-            @"handleVolumeUp:": @0,
-            @"volumeDownButtonDown:": @1,
-            @"volumeDownButtonPressed:": @1,
-            @"volumeUpButtonDown:": @0,
-            @"volumeUpButtonPressed:": @0,
-        };
-        [selectors enumerateKeysAndObjectsUsingBlock:
-         ^(NSString *selectorName, NSNumber *value, BOOL *stop) {
-            SEL selector = NSSelectorFromString(selectorName);
-            if (class_getInstanceMethod(springBoardClass, selector)) {
-                SCHookVolumeSelector(springBoardClass, selector);
-            }
-        }];
+        for (NSString *selectorName in @[@"handleVolumeDown:", @"handleVolumeUp:",
+                                         @"volumeDownButtonDown:", @"volumeDownButtonPressed:",
+                                         @"volumeUpButtonDown:", @"volumeUpButtonPressed:"]) {
+            SCVolumeHookInstall(springBoardClass, NSSelectorFromString(selectorName),
+                                (IMP)SCVolumeButtonPressed);
+        }
     }
 
     SCVolumeHooksInstalled = YES;
@@ -623,7 +611,7 @@ static void SCPreferencesChanged(CFNotificationCenterRef center,
     }
     @try {
         SCInstallVolumeHooks();
-        SCWriteDiagnostics(@"prefs-changed");
+        SCScheduleDiagnostics(@"prefs-changed");
     } @catch (NSException *exception) {
     }
 }
@@ -738,7 +726,7 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         }
 
         SCDiagInstalled = YES;
-        SCWriteDiagnostics(@"install");
+        SCScheduleDiagnostics(@"install");
     }
 }
 
@@ -748,7 +736,7 @@ __attribute__((constructor))
 static void SCInstallConstructor(void) {
     @autoreleasepool {
         // 一加载就先落一份诊断，能区分「dylib 没加载」和「加载了但初始化失败」
-        SCWriteDiagnostics(@"ctor");
+        SCScheduleDiagnostics(@"ctor");
         int64_t delay = SCIsSpringBoardProcess() ? 8000000000LL : 1000000000LL;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay),
                        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),

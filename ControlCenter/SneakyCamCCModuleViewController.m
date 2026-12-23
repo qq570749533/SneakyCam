@@ -14,6 +14,25 @@ static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 static NSString *const kSCPhotoDone = @"com.spark.SneakyCam.photodone";
 static NSString *const kSCVideoState = @"com.spark.SneakyCam.videostate";
 
+// 控制中心会在滚动/展开时反复问开关状态，这里做 0.4 秒合并缓存，
+// 避免每次布局都去读一遍偏好文件
+static NSDictionary *SCPrefsSnapshot;
+static NSTimeInterval SCPrefsStamp;
+
+static void SCPrefsInvalidate(void) {
+    SCPrefsStamp = 0;
+}
+
+static NSDictionary *SCPrefsCached(void) {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (SCPrefsSnapshot && SCPrefsStamp > 0 && now - SCPrefsStamp < 0.4) {
+        return SCPrefsSnapshot;
+    }
+    SCPrefsSnapshot = SCReadPreferences() ?: @{};
+    SCPrefsStamp = now;
+    return SCPrefsSnapshot;
+}
+
 @interface SneakyCamCCModuleViewController ()
 @property(nonatomic,strong) UIButton *button;
 @property(nonatomic,strong) UIView *tileBackground;
@@ -49,6 +68,7 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
         return;
     }
     NSString *note = (__bridge NSString *)name;
+    SCPrefsInvalidate();
     dispatch_async(dispatch_get_main_queue(), ^{
         [vc sc_handleStateNote:note];
     });
@@ -278,11 +298,12 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
 
 #pragma mark - 状态
 
-- (BOOL)isEnabled { id v = SCReadPreferences()[@"Enabled"]; return v ? [v boolValue] : NO; }
+- (BOOL)isEnabled { id v = SCPrefsCached()[@"Enabled"]; return v ? [v boolValue] : NO; }
 
 - (void)toggle:(id)sender {
     BOOL enabled = ![self isEnabled];
     SCWritePreference(@"Enabled", @(enabled));
+    SCPrefsInvalidate();
     notify_post(kSCEnabledChanged.UTF8String);
     notify_post(kSCStateChanged.UTF8String);
     // 单击开关给一下触感：系统音 1519 + 轻震，与动作按钮一致
@@ -300,6 +321,7 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     BOOL needEnable = ![self isEnabled];
     if (needEnable) {
         SCWritePreference(@"Enabled", @YES);
+        SCPrefsInvalidate();
         notify_post(kSCEnabledChanged.UTF8String);
         notify_post(kSCStateChanged.UTF8String);
         [self refreshState];
