@@ -81,6 +81,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 // 启动即被打断的重试次数，避免无限重试
 @property (nonatomic, assign) NSInteger recordingAbortRetries;
 // 录制中防抖采样计数（用于「本段到底防没防抖」的结论）
+@property (nonatomic, assign) NSInteger photoSettleHits;
+@property (nonatomic, assign) NSTimeInterval photoConvergeStart;
 @property (nonatomic, assign) NSInteger stabSampleOK;
 @property (nonatomic, assign) NSInteger stabSampleTotal;
 @property (nonatomic, assign) NSInteger sessionCameraPosition;
@@ -2616,15 +2618,102 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     [self sc_engine_firePhotoAfterConvergence:photoOutput device:device attempt:0];
 }
 
+- (NSString *)sc_engine_tintDescriptionForJPEGData:(NSData *)data {
+    if (data.length == 0) {
+        return @"无数据";
+    }
+    @try {
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+        if (!source) {
+            return @"解码失败";
+        }
+        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                                  (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @64,
+                                  (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES};
+        CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+        CFRelease(source);
+        if (!thumb) {
+            return @"缩略图失败";
+        }
+        size_t width = CGImageGetWidth(thumb);
+        size_t height = CGImageGetHeight(thumb);
+        unsigned char *pixels = calloc(width * height * 4, 1);
+        NSString *result = @"—";
+        if (pixels) {
+            CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+            CGContextRef ctx = CGBitmapContextCreate(pixels, width, height, 8, width * 4, space,
+                                                     kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+            if (ctx) {
+                CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), thumb);
+                double sumR = 0, sumG = 0, sumB = 0;
+                size_t count = width * height;
+                for (size_t i = 0; i < count; i++) {
+                    sumR += pixels[i * 4];
+                    sumG += pixels[i * 4 + 1];
+                    sumB += pixels[i * 4 + 2];
+                }
+                double r = sumR / count, g = sumG / count, b = sumB / count;
+                double mean = (r + g + b) / 3.0;
+                result = [NSString stringWithFormat:@"R/G/B=%.0f/%.0f/%.0f 亮度%.0f 偏色(蓝/红)=%.2f",
+                          r, g, b, mean, r > 0 ? b / r : 0];
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(space);
+            free(pixels);
+        }
+        CGImageRelease(thumb);
+        return result;
+    } @catch (NSException *exception) {
+        return @"计算失败";
+    }
+}
+
+- (void)sc_engine_resetDeviceToAutoForStill:(AVCaptureDevice *)device {
+    if (!device) {
+        return;
+    }
+    // 会话刚起时设备可能停在「上一次录视频时锁定的白平衡/曝光」，
+    // 不主动复位的话等再久也不会自己变，拍出来就是偏冷偏暗
+    NSError *error = nil;
+    if ([device lockForConfiguration:&error]) {
+        @try {
+            if ([device isWhiteBalanceModeSupported:AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance]) {
+                device.whiteBalanceMode = AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance;
+            }
+            if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure]) {
+                device.exposureMode = AVCaptureExposureModeContinuousAutoExposure;
+                [device setExposureTargetBias:0.0f completionHandler:nil];
+            }
+            if ([device isFocusModeSupported:AVCaptureFocusModeContinuousAutoFocus]) {
+                device.focusMode = AVCaptureFocusModeContinuousAutoFocus;
+            }
+        } @catch (NSException *exception) {
+        }
+        [device unlockForConfiguration];
+    }
+}
+
 - (void)sc_engine_firePhotoAfterConvergence:(AVCapturePhotoOutput *)photoOutput
                                   device:(AVCaptureDevice *)device
                                  attempt:(NSInteger)attempt {
-    // 刚 startRunning 就立刻拍，自动白平衡/曝光还没收敛，出来就会偏冷偏暗（和系统相机差一截）。
-    // 等设备自己稳定下来（最多 ~1.2s），再真正按下快门。
+    // 拍静照前先把 AE/AWB/AF 复位到连续自动，并给它足够时间收敛：
+    // 至少 0.6s，且连续 2 次采样都不在调整才算稳定，最长等 ~2.2s。
+    if (attempt == 0) {
+        [self sc_engine_resetDeviceToAutoForStill:device];
+        self.photoSettleHits = 0;
+        self.photoConvergeStart = [NSDate date].timeIntervalSince1970;
+    }
+    double elapsed = [NSDate date].timeIntervalSince1970 - self.photoConvergeStart;
     BOOL converging = device.isAdjustingWhiteBalance || device.isAdjustingExposure ||
                       device.isAdjustingFocus;
-    if (converging && attempt < 6) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+    if (converging) {
+        self.photoSettleHits = 0;
+    } else if (elapsed >= 0.6) {
+        self.photoSettleHits += 1;
+    }
+    BOOL ready = (self.photoSettleHits >= 2) || (elapsed >= 2.2);
+    if (!ready && attempt < 22) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                        self.sessionQueue, ^{
             [self sc_engine_firePhotoAfterConvergence:photoOutput
                                               device:device
@@ -2632,10 +2721,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         });
         return;
     }
-    if (attempt > 0) {
-        SCDiagNote(@"photoConverge",
-                   [NSString stringWithFormat:@"等自动白平衡/曝光收敛 %ld 次后拍摄", (long)attempt]);
-    }
+    SCDiagNote(@"photoConverge",
+               [NSString stringWithFormat:@"等 AE/AWB 收敛 %.2fs（%ld 次采样），%@",
+                elapsed, (long)(attempt + 1),
+                device.isAdjustingWhiteBalance ? @"仍在调白平衡" : @"白平衡已稳定"]);
     [self sc_engine_firePhotoOutput:photoOutput];
 }
 
@@ -2930,6 +3019,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         }
         if (savedURL) {
             SCDiagNote(@"photoSaved", savedURL.lastPathComponent);
+            SCDiagNote(@"photoTint", [self sc_engine_tintDescriptionForJPEGData:photoData]);
         } else {
             SCDiagNote(@"photoSaveFail",
                        error.localizedDescription ?: @"照片数据为空或写盘失败");
