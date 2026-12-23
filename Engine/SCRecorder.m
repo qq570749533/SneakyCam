@@ -292,8 +292,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         return;
     }
     // 设备还被占用（例如系统手电筒正拿着摄像头），等它释放再续
-    if (attempt < 6) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+    if (attempt < 10) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                        self.sessionQueue, ^{
                            [self sc_engine_resumeAfterInterruption:attempt + 1];
                        });

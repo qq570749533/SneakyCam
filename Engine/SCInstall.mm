@@ -388,71 +388,6 @@ static BOOL SCEngineActionsAllowed(void) {
     return YES;
 }
 
-// 录像进行中，别让控制中心的手电筒模块去抢摄像头：长按原声手电筒会打断录像。
-// 只做「录像中忽略」，不接管、不写状态，录像结束后系统手电筒照旧可用。
-static BOOL SCIsRecordingForFlashlightGuard(void) {
-    // 以状态文件为准：引擎内的标志可能因为异常中断残留成 YES，
-    // 那样会导致非录像期间系统手电筒被一直拦掉（2.2.70 的回归）
-    @try {
-        SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
-        if (![config sc_engine_isEnabled]) {
-            return NO;
-        }
-        NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:
-                               @"/var/mobile/Library/YinCamera.state.plist"];
-        if (![state[@"video"] boolValue]) {
-            return NO;
-        }
-        return [state[@"videoOwner"] intValue] == getpid();
-    } @catch (NSException *exception) {
-        return NO;
-    }
-}
-
-static void SCInstallFlashlightGuardHook(void) {
-    Class controllerClass = NSClassFromString(@"SBUIFlashlightController");
-    if (!controllerClass) {
-        controllerClass = NSClassFromString(@"SBFlashlightController");
-    }
-    if (!controllerClass) {
-        return;
-    }
-    SEL levelSelector = NSSelectorFromString(@"setLevel:");
-    Method levelMethod = class_getInstanceMethod(controllerClass, levelSelector);
-    if (levelMethod) {
-        IMP original = method_getImplementation(levelMethod);
-        IMP replacement = imp_implementationWithBlock(^(id controller, float level) {
-            if (SCIsRecordingForFlashlightGuard()) {
-                SCDiagNote(@"flashlightGuard", @"录像中已忽略系统手电筒操作（用面板手电筒键）");
-                return;
-            }
-            ((void (*)(id, SEL, float))original)(controller, levelSelector, level);
-        });
-        method_setImplementation(levelMethod, replacement);
-    }
-    for (NSString *selectorName in @[@"turnOn", @"turnOff", @"setOn:"]) {
-        SEL selector = NSSelectorFromString(selectorName);
-        Method method = class_getInstanceMethod(controllerClass, selector);
-        if (!method) {
-            continue;
-        }
-        IMP original = method_getImplementation(method);
-        BOOL takesBool = [selectorName hasSuffix:@":"];
-        IMP replacement = imp_implementationWithBlock(^(id controller, BOOL flag) {
-            if (SCIsRecordingForFlashlightGuard()) {
-                SCDiagNote(@"flashlightGuard", @"录像中已忽略系统手电筒操作（用面板手电筒键）");
-                return;
-            }
-            if (takesBool) {
-                ((void (*)(id, SEL, BOOL))original)(controller, selector, flag);
-            } else {
-                ((void (*)(id, SEL))original)(controller, selector);
-            }
-        });
-        method_setImplementation(method, replacement);
-    }
-}
-
 static void SCInstallVolumeHooks(void);
 
 static void SCFirePhoto(void) {
@@ -988,10 +923,6 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
         } @catch (NSException *exception) {
         }
 
-        @try {
-            SCInstallFlashlightGuardHook();
-        } @catch (NSException *exception) {
-        }
 
         @try {
             // 上次录像异常退出可能把响铃音量留在 0
