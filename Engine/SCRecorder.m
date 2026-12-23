@@ -618,27 +618,34 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     AVAudioSessionCategory category =
         playAndRecord ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryRecord;
-    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetooth;
-    if ([self sc_engine_cfgBool:@"mixWithOthers" def:YES]) {
-        options |= AVAudioSessionCategoryOptionMixWithOthers;
-    }
+    // 录像时要能和别的 App 共用音频通道，否则微信等提示音会被我们的采集独占掉
+    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionAllowBluetooth |
+                                            AVAudioSessionCategoryOptionMixWithOthers;
     if (playAndRecord) {
         options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
     }
 
+    // 系统提示音放行必须在会话激活前后各设一次：AVCaptureSession 启动时会重置这个开关
+    [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
+
     NSError *categoryError = nil;
     [audioSession setCategory:category withOptions:options error:&categoryError];
     if (categoryError) {
+        SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"分类设置失败 %@", categoryError.localizedDescription ?: @"?"]);
         return NO;
     }
     NSError *hapticsError = nil;
     BOOL hapticsOK = [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:&hapticsError];
-    if (!hapticsOK) {
-        return NO;
-    }
-    NSError *activeError = hapticsError;
-    [audioSession setActive:YES error:&activeError];
-    return activeError == nil;
+    NSError *activeError = nil;
+    BOOL activated = [audioSession setActive:YES error:&activeError];
+    // 激活后再补一次，保证提示音与震动不被录音会话吞掉
+    [audioSession setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];
+    SCDiagNote(@"audioRoute", [NSString stringWithFormat:@"%@ 混音%@ 提示音%@",
+                               playAndRecord ? @"录+放" : @"仅录",
+                               @"开",
+                               hapticsOK ? @"开" : @"关"]);
+    // 提示音开关失败不再拖垮整条录像链路（之前会直接判会话搭建失败，退化成无声录像）
+    return activated && activeError == nil;
 }
 
 - (void)sc_engine_deactivateAudioSessionIfIdle {
@@ -1699,6 +1706,8 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             if ([self sc_engine_setupSessionWithMovieOutput:YES recordAudio:useAudio] &&
                 [self sc_engine_tryStartOnce:0.35]) {
                 started = YES;
+                // AVCaptureSession 启动会重置提示音放行开关，起来后补设一次
+                [self sc_engine_ensureHapticsAllowed];
                 self.stickyTierPreset = preset;
                 self.stickyTierQuality = quality;
                 SCDiagNote(@"videoTier", [NSString stringWithFormat:@"%@%@",

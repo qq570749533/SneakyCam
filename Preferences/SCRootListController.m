@@ -335,6 +335,9 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
+        if (diag[@"audioRoute"]) {
+            [text appendFormat:@"录像音频：%@\n", diag[@"audioRoute"]];
+        }
         if (diag[@"photoDuringVideoAttach"]) {
             [text appendFormat:@"录像拍照：%@\n", diag[@"photoDuringVideoAttach"]];
         }
