@@ -889,6 +889,27 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             device.torchMode = AVCaptureTorchModeOff;
             ok = YES;
             SCDiagNote(@"torchVideo", @"录像中手电筒已关");
+        } else if (![device isTorchModeSupported:AVCaptureTorchModeOn]) {
+            // 高帧率下闪光灯被带宽占满：临时降到 30 帧换手电筒可用
+            NSInteger savedFPS = [self sc_engine_currentFPSForDevice:device];
+            if ([self sc_engine_format:device.activeFormat supportsFPS:30]) {
+                CMTime duration = CMTimeMake(1, 30);
+                device.activeVideoMinFrameDuration = duration;
+                device.activeVideoMaxFrameDuration = duration;
+            }
+            if ([device isTorchModeSupported:AVCaptureTorchModeOn]) {
+                float clamped = level > 1.0f ? 1.0f : (level < 0.05f ? 0.05f : level);
+                ok = [device setTorchModeOnWithLevel:clamped error:&error];
+                SCDiagNote(@"torchVideo",
+                           ok ? [NSString stringWithFormat:@"为开手电筒已降到 30 帧（原 %ld 帧）", (long)savedFPS]
+                              : [NSString stringWithFormat:@"降到 30 帧仍开不了手电筒 %@",
+                                 error.localizedDescription ?: @"?"]);
+            } else {
+                CMTime restore = CMTimeMake(1, (int32_t)(savedFPS > 0 ? savedFPS : 30));
+                device.activeVideoMinFrameDuration = restore;
+                device.activeVideoMaxFrameDuration = restore;
+                SCDiagNote(@"torchVideo", @"当前摄像头配置根本不支持手电筒");
+            }
         } else if ([device isTorchModeSupported:AVCaptureTorchModeOn]) {
             float clamped = level;
             if (clamped > 1.0f) {

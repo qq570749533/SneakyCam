@@ -2,6 +2,7 @@
 #import "../SCPaths.h"
 #import <notify.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <objc/message.h>
 
 // 折叠态：一个总开关磁贴（图标 + 隐私相机 + 已启用/已关闭）
 // 展开态（长按）：两颗动作卡（拍照 / 录像）+ 底部总开关胶囊
@@ -99,7 +100,8 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
 
     _button = [UIButton buttonWithType:UIButtonTypeCustom];
     _button.backgroundColor = UIColor.clearColor;
-    [_button addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventTouchUpInside];
+    // 单击直接展开面板；总开关改由面板里的「总开关」按钮负责
+    [_button addTarget:self action:@selector(sc_handleTileTap:) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_button];
 
     UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
@@ -299,6 +301,43 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
 #pragma mark - 状态
 
 - (BOOL)isEnabled { id v = SCPrefsCached()[@"Enabled"]; return v ? [v boolValue] : NO; }
+
+- (void)sc_handleTileTap:(id)sender {
+    // 单击等于「展开」，不再切换总开关
+    NSArray<NSString *> *candidates = @[@"expandModuleAnimated:",
+                                        @"_expandModuleAnimated:",
+                                        @"presentExpandedModuleAnimated:",
+                                        @"setExpanded:animated:"];
+    UIResponder *responder = self;
+    while (responder) {
+        for (NSString *selectorName in candidates) {
+            SEL selector = NSSelectorFromString(selectorName);
+            if (![responder respondsToSelector:selector]) {
+                continue;
+            }
+            @try {
+                if ([selectorName hasSuffix:@"animated:"]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(responder, selector, YES);
+                } else {
+                    ((void (*)(id, SEL))objc_msgSend)(responder, selector);
+                }
+                return;
+            } @catch (NSException *exception) {
+            }
+        }
+        SEL plainExpand = NSSelectorFromString(@"expandModule");
+        if ([responder respondsToSelector:plainExpand]) {
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(responder, plainExpand);
+                return;
+            } @catch (NSException *exception) {
+            }
+        }
+        responder = responder.nextResponder;
+    }
+    // 找不到展开入口时至少别丢点击
+    [self toggle:sender];
+}
 
 - (void)toggle:(id)sender {
     BOOL enabled = ![self isEnabled];
