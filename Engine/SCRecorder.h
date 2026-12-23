@@ -22,7 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
 // 打开诊断面板时刷新一次「此刻」的真实防抖状态
 - (void)sc_engine_refreshLiveDiagnostics;
 
-- (void)sc_engine_restoreRingerIfInterrupted;
+// 旧版本曾把系统响铃音量压到 0，这里做一次性补偿后彻底不再介入
+- (void)sc_engine_fixStuckRingerVolumeOnce;
 
 // 录像期间由控制中心调过来：设置手电筒档位（0 表示关）
 - (BOOL)sc_engine_setRecordingTorchLevel:(float)level;

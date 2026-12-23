@@ -962,8 +962,8 @@ extern "C" __attribute__((visibility("hidden"))) void SCEngineInstallOnce(void) 
 
 
         @try {
-            // 上次录像异常退出可能把响铃音量留在 0
-            [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_restoreRingerIfInterrupted];
+            // 一次性补偿：旧版本可能把响铃音量压到 0 没恢复，之后不再介入
+            [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_fixStuckRingerVolumeOnce];
         } @catch (NSException *exception) {
         }
 

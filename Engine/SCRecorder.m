@@ -98,9 +98,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 @property (nonatomic, assign) BOOL photoCaptureInFlight;
 @property (nonatomic, assign) NSTimeInterval photoCaptureStartedAt;
 @property (nonatomic, assign) BOOL torchWasOnBeforeRecord;
-@property (nonatomic, assign) BOOL ringerMuted;
+
 @property (nonatomic, assign) BOOL torchOnInRecording;
-@property (nonatomic, assign) float savedRingerVolume;
+
 @property (nonatomic, strong) AVCaptureDeviceInput *photoInput;
 @property (nonatomic, strong) NSURL *currentPhotoURL;
 
@@ -177,9 +177,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (NSString *)sc_engine_stabilizationModeName:(NSInteger)mode;
 - (BOOL)sc_engine_negotiateStabilizationPresetForSession:(AVCaptureSession *)session
                                                   device:(AVCaptureDevice *)device;
-- (void)sc_engine_muteRingerForRecording;
-- (void)sc_engine_restoreRingerIfInterrupted;
-- (void)sc_engine_restoreRingerAfterRecording;
+- (void)sc_engine_fixStuckRingerVolumeOnce;
 - (float)sc_engine_ringerVolume;
 - (BOOL)sc_engine_setRingerVolume:(float)volume;
 - (AVCaptureDevice *)sc_engine_deviceForConnection:(AVCaptureConnection *)connection;
@@ -1516,55 +1514,22 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     return YES;
 }
 
-- (void)sc_engine_muteRingerForRecording {
-    if (self.ringerMuted) {
-        return;
-    }
-    float current = [self sc_engine_ringerVolume];
-    if (current < 0) {
-        SCDiagNote(@"ringerMute", @"拿不到响铃音量（系统接口不可用）");
-        return;
-    }
-    if (![self sc_engine_setRingerVolume:0.0f]) {
-        SCDiagNote(@"ringerMute", @"压响铃音量失败");
-        return;
-    }
-    self.ringerMuted = YES;
-    self.savedRingerVolume = current;
-    @try {
-        [@{@"volume" : @(current)} writeToFile:@"/var/tmp/SneakyCam.ringer.plist" atomically:YES];
-    } @catch (NSException *exception) {
-    }
-    SCDiagNote(@"ringerMute", @"录像中已把响铃音量压到 0");
-}
-
-- (void)sc_engine_restoreRingerAfterRecording {
-    if (!self.ringerMuted) {
-        return;
-    }
-    float restore = self.savedRingerVolume;
-    if (restore <= 0.0f || restore > 1.0f) {
-        restore = 0.5f;
-    }
-    [self sc_engine_setRingerVolume:restore];
-    self.ringerMuted = NO;
-    [[NSFileManager defaultManager] removeItemAtPath:@"/var/tmp/SneakyCam.ringer.plist" error:nil];
-    SCDiagNote(@"ringerMute", @"录像结束，响铃音量已恢复");
-}
-
-- (void)sc_engine_restoreRingerIfInterrupted {
-    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:
-                           @"/var/tmp/SneakyCam.ringer.plist"];
+- (void)sc_engine_fixStuckRingerVolumeOnce {
+    // 旧版本录像会把系统响铃音量压到 0，异常退出时可能没恢复。
+    // 这个功能已经彻底移除，这里只做一次性补偿：如果之前留下了备份文件，
+    // 且当前响铃确实被压在 0，就恢复成备份值；之后永不介入。
+    NSString *path = @"/var/tmp/SneakyCam.ringer.plist";
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:path];
     if (!saved) {
         return;
     }
     float volume = [saved[@"volume"] floatValue];
-    if (volume <= 0.0f || volume > 1.0f) {
-        volume = 0.5f;
+    float current = [self sc_engine_ringerVolume];
+    if (volume > 0.05f && volume <= 1.0f && current >= 0.0f && current < 0.05f) {
+        [self sc_engine_setRingerVolume:volume];
+        SCDiagNote(@"ringerMute", [NSString stringWithFormat:@"已恢复被旧版本压到 0 的响铃音量(%.2f)", volume]);
     }
-    [self sc_engine_setRingerVolume:volume];
-    [[NSFileManager defaultManager] removeItemAtPath:@"/var/tmp/SneakyCam.ringer.plist" error:nil];
-    SCDiagNote(@"ringerMute", @"上次录像异常退出，响铃音量已恢复");
+    [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
 }
 
 - (BOOL)sc_engine_recordingTorchOn {
@@ -1884,7 +1849,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         [self sc_engine_disableTorchForDevice:self.videoInput.device];
     } @catch (NSException *exception) {
     }
-    [self sc_engine_restoreRingerAfterRecording];
+
     self.session = nil;
     self.videoInput = nil;
     self.audioInput = nil;
@@ -3169,9 +3134,7 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         // 会话已经起来、但还没开始录：这时定防抖最合适，真要降帧也不会录到一半掉帧
         [self sc_engine_finalizeStabilizationAttempt:0];
     }
-    if (![self sc_engine_cfgBool:@"allowRecordSounds" def:YES]) {
-        [self sc_engine_muteRingerForRecording];
-    }
+    // 提示音改由播放器层拦截（AudioServices/AVAudioPlayer），绝不再动系统响铃音量
     [self sc_engine_applyOutputMetadata:self.movieOutput];
     [self.movieOutput startRecordingToOutputFileURL:videoURL recordingDelegate:self];
     self.sc_engine_isVideoRecording = YES;
@@ -3213,7 +3176,6 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     self.torchOnInRecording = NO;
     self.torchWasOnBeforeRecord = NO;
     [self sc_engine_disableTorchForDevice:self.videoInput.device];
-    [self sc_engine_restoreRingerAfterRecording];
     if (self.movieOutput.isRecording) {
         [self.movieOutput stopRecording];
     } else {

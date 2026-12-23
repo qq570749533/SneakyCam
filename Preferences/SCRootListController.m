@@ -400,9 +400,6 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"prefsEvent"]) {
             [text appendFormat:@"最近设置变更：%@\n", diag[@"prefsEvent"]];
         }
-        if (diag[@"ringerMute"]) {
-            [text appendFormat:@"响铃处理：%@\n", diag[@"ringerMute"]];
-        }
         if (diag[@"audioRoute"]) {
             [text appendFormat:@"录像音频：%@\n", diag[@"audioRoute"]];
         }
