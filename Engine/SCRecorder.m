@@ -875,10 +875,15 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 SCDiagNote(@"stabilizationTier", @"防抖已关闭，画质/帧率恢复按设置");
             }
             for (AVCaptureConnection *connection in self.movieOutput.connections) {
+                if ([connection respondsToSelector:@selector(setEnablesVideoStabilizationWhenAvailable:)]) {
+                    [(id)connection setEnablesVideoStabilizationWhenAvailable:NO];
+                }
                 if (connection.isVideoStabilizationSupported) {
                     connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
                 }
             }
+            SCDiagNote(@"stabilization", @"已关闭");
+            SCDiagNote(@"stabilizationActive", @"已关闭");
             self.stabCachedLongSide = 0;
         } @catch (NSException *exception) {
         }
@@ -1022,12 +1027,30 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
         // 开关关掉就彻底不接管：连接一律置 Off，避免残留上一段的防抖/降帧
         for (AVCaptureConnection *connection in output.connections) {
             @try {
+                if ([connection respondsToSelector:@selector(setEnablesVideoStabilizationWhenAvailable:)]) {
+                    [(id)connection setEnablesVideoStabilizationWhenAvailable:NO];
+                }
+                if ([connection respondsToSelector:@selector(setVideoStabilizationMode:)]) {
+                    SEL legacy = @selector(setVideoStabilizationMode:);
+                    NSMethodSignature *signature = [connection methodSignatureForSelector:legacy];
+                    if (signature) {
+                        NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+                        [invocation setTarget:connection];
+                        [invocation setSelector:legacy];
+                        NSInteger off = 0;
+                        [invocation setArgument:&off atIndex:2];
+                        [invocation invoke];
+                    }
+                }
                 if (connection.isVideoStabilizationSupported) {
                     connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
                 }
             } @catch (NSException *exception) {
             }
         }
+        SCDiagNote(@"stabilization", @"已关闭");
+        SCDiagNote(@"stabilizationActive", @"已关闭");
+        SCDiagNote(@"stabilizationSupport", @"—");
         return;
     }
     for (AVCaptureConnection *connection in output.connections) {
@@ -1139,9 +1162,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                 } @catch (NSException *exception) {
                 }
             }
-            NSString *pickedName = picked == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
+            NSString *pickedName = ((NSInteger)picked) == 3 ? @"电影级扩展"
+                                 : (picked == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
                                  : (picked == AVCaptureVideoStabilizationModeAuto ? @"自动"
-                                 : (picked == AVCaptureVideoStabilizationModeStandard ? @"标准" : @"关"));
+                                 : (picked == AVCaptureVideoStabilizationModeStandard ? @"标准" : @"关")));
             if (self.session.isRunning) {
                 SCDiagNote(@"stabilization", [NSString stringWithFormat:@"请求生效 %@", pickedName]);
             }
