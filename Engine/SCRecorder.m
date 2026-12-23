@@ -1107,8 +1107,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                        : (bestMode == 1 ? AVCaptureVideoStabilizationModeStandard
                        : AVCaptureVideoStabilizationModeOff));
             }
-            if (picked == AVCaptureVideoStabilizationModeOff &&
-                [self sc_engine_connection:connection supportsStabilization:AVCaptureVideoStabilizationModeAuto]) {
+            if (picked == AVCaptureVideoStabilizationModeOff) {
+                // 开关是开的，就绝不写 Off：连接此时可能还没就绪、全报 false，
+                // 交给系统 Auto 去选（真机实测 Auto 会自行落到电影级扩展）
                 picked = AVCaptureVideoStabilizationModeAuto;
             }
             // 「可用即防抖」老开关一起打开，个别系统只看这个
@@ -1141,7 +1142,9 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
             NSString *pickedName = picked == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
                                  : (picked == AVCaptureVideoStabilizationModeAuto ? @"自动"
                                  : (picked == AVCaptureVideoStabilizationModeStandard ? @"标准" : @"关"));
-            SCDiagNote(@"stabilization", [NSString stringWithFormat:@"请求生效 %@", pickedName]);
+            if (self.session.isRunning) {
+                SCDiagNote(@"stabilization", [NSString stringWithFormat:@"请求生效 %@", pickedName]);
+            }
         } @catch (NSException *exception) {
         }
     }
