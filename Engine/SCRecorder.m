@@ -135,6 +135,10 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
 - (BOOL)sc_engine_ownsSession:(AVCaptureSession *)session;
 - (void)sc_engine_finalizeVideoSegments;
 - (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output;
+- (AVCaptureDevice *)sc_engine_deviceForConnection:(AVCaptureConnection *)connection;
+- (NSInteger)sc_engine_currentFPSForDevice:(AVCaptureDevice *)device;
+- (BOOL)sc_engine_connection:(AVCaptureConnection *)connection
+    supportsStabilization:(AVCaptureVideoStabilizationMode)mode;
 
 @end
 
@@ -513,6 +517,35 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     return 30;
 }
 
+- (AVCaptureDevice *)sc_engine_deviceForConnection:(AVCaptureConnection *)connection {
+    @try {
+        AVCaptureInputPort *port = connection.inputPorts.firstObject;
+        id input = port ? [port valueForKey:@"input"] : nil;
+        if ([input isKindOfClass:[AVCaptureDeviceInput class]]) {
+            return [(AVCaptureDeviceInput *)input device];
+        }
+    } @catch (NSException *exception) {
+    }
+    return nil;
+}
+
+- (NSInteger)sc_engine_currentFPSForDevice:(AVCaptureDevice *)device {
+    CMTime duration = device.activeVideoMinFrameDuration;
+    double seconds = CMTimeGetSeconds(duration);
+    if (seconds > 0.0001) {
+        return (NSInteger)llround(1.0 / seconds);
+    }
+    return [self sc_engine_maxFPSForFormat:device.activeFormat];
+}
+
+- (BOOL)sc_engine_connection:(AVCaptureConnection *)connection
+    supportsStabilization:(AVCaptureVideoStabilizationMode)mode {
+    if (![(id)connection respondsToSelector:@selector(isVideoStabilizationModeSupported:)]) {
+        return mode == AVCaptureVideoStabilizationModeAuto;
+    }
+    return [(id)connection isVideoStabilizationModeSupported:mode];
+}
+
 - (void)sc_engine_applyVideoStabilizationToOutput:(AVCaptureMovieFileOutput *)output {
     if (!output) {
         return;
@@ -520,24 +553,69 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
     for (AVCaptureConnection *connection in output.connections) {
         @try {
             if (!connection.isVideoStabilizationSupported) {
+                SCDiagNote(@"stabilization", @"此档位该机型不支持防抖");
                 continue;
             }
-            // 优先电影模式（最稳），机型不支持时依次降级
+            BOOL cinematicOK = [self sc_engine_connection:connection
+                                    supportsStabilization:AVCaptureVideoStabilizationModeCinematic];
+            NSInteger fpsNow = 0;
+            if (!cinematicOK) {
+                // 电影级防抖在高帧率下常被硬件排除（4K60 / 1080p240 等）。
+                // 用户开了防抖，就优先保住防抖：把帧率降到该格式仍支持电影级的那一档，
+                // 而不是拿着高帧率跑一个没有防抖的画面。
+                AVCaptureDevice *device = [self sc_engine_deviceForConnection:connection];
+                if (device) {
+                    fpsNow = [self sc_engine_currentFPSForDevice:device];
+                    NSInteger originalFPS = fpsNow;
+                    NSInteger candidates[] = {30, 24, 60, 120, 240};
+                    NSError *lockError = nil;
+                    if ([device lockForConfiguration:&lockError]) {
+                        @try {
+                            for (int i = 0; i < 5; i++) {
+                                NSInteger candidate = candidates[i];
+                                if (candidate >= fpsNow) {
+                                    continue;
+                                }
+                                if (![self sc_engine_format:device.activeFormat supportsFPS:candidate]) {
+                                    continue;
+                                }
+                                CMTime duration = CMTimeMake(1, (int32_t)candidate);
+                                device.activeVideoMinFrameDuration = duration;
+                                device.activeVideoMaxFrameDuration = duration;
+                                if ([self sc_engine_connection:connection
+                                            supportsStabilization:AVCaptureVideoStabilizationModeCinematic]) {
+                                    cinematicOK = YES;
+                                    SCDiagNote(@"stabilizationDrop",
+                                               [NSString stringWithFormat:@"%ld 帧不支持电影级防抖，已降到 %ld 帧保住防抖",
+                                                (long)originalFPS, (long)candidate]);
+                                    fpsNow = candidate;
+                                    break;
+                                }
+                            }
+                        } @catch (NSException *exception) {
+                        }
+                        [device unlockForConfiguration];
+                    }
+                }
+            }
             AVCaptureVideoStabilizationMode candidates[] = {
                 AVCaptureVideoStabilizationModeCinematic,
                 AVCaptureVideoStabilizationModeAuto,
                 AVCaptureVideoStabilizationModeStandard,
             };
-            BOOL (*supported)(id, SEL, AVCaptureVideoStabilizationMode) =
-                (BOOL (*)(id, SEL, AVCaptureVideoStabilizationMode))
-                [connection methodForSelector:@selector(isVideoStabilizationModeSupported:)];
+            AVCaptureVideoStabilizationMode picked = AVCaptureVideoStabilizationModeOff;
             for (int i = 0; i < 3; i++) {
-                AVCaptureVideoStabilizationMode mode = candidates[i];
-                if (!supported || supported(connection, @selector(isVideoStabilizationModeSupported:), mode)) {
-                    connection.preferredVideoStabilizationMode = mode;
+                if ([self sc_engine_connection:connection supportsStabilization:candidates[i]]) {
+                    picked = candidates[i];
                     break;
                 }
             }
+            connection.preferredVideoStabilizationMode = picked;
+            NSString *pickedName = picked == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
+                                 : (picked == AVCaptureVideoStabilizationModeAuto ? @"自动"
+                                 : (picked == AVCaptureVideoStabilizationModeStandard ? @"标准" : @"关"));
+            SCDiagNote(@"stabilization", [NSString stringWithFormat:@"请求生效 %@%@", pickedName,
+                                          cinematicOK ? @"" : @"（该帧率硬件不支持电影级）"]);
         } @catch (NSException *exception) {
         }
     }
@@ -1741,6 +1819,23 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                                 }
                             });
                     }
+                }
+                if ([self sc_engine_cfgBool:@"videoStabilization" def:NO]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        @try {
+                            AVCaptureConnection *conn = self.movieOutput.connections.firstObject;
+                            AVCaptureVideoStabilizationMode active =
+                                conn ? conn.activeVideoStabilizationMode
+                                     : AVCaptureVideoStabilizationModeOff;
+                            NSString *name = active == AVCaptureVideoStabilizationModeCinematic ? @"电影级"
+                                             : (active == AVCaptureVideoStabilizationModeStandard ? @"标准"
+                                             : (active == AVCaptureVideoStabilizationModeAuto ? @"自动"
+                                             : @"未生效"));
+                            SCDiagNote(@"stabilizationActive", name);
+                        } @catch (NSException *exception) {
+                        }
+                    });
                 }
                 self.stickyTierPreset = preset;
                 self.stickyTierQuality = quality;

@@ -335,6 +335,16 @@ static void SCPrefsCacheInvalidate(void) {
         if (diag[@"photoSaved"]) {
             [text appendFormat:@"最近拍照：成功（%@）\n", diag[@"photoSaved"]];
         }
+        if (diag[@"stabilization"] || diag[@"stabilizationActive"]) {
+            NSString *stab = diag[@"stabilization"] ?: @"";
+            if (diag[@"stabilizationActive"]) {
+                stab = [NSString stringWithFormat:@"%@ → 实际 %@", stab, diag[@"stabilizationActive"]];
+            }
+            if (diag[@"stabilizationDrop"]) {
+                stab = [NSString stringWithFormat:@"%@（%@）", stab, diag[@"stabilizationDrop"]];
+            }
+            [text appendFormat:@"视频防抖：%@\n", stab];
+        }
         if (diag[@"audioRoute"]) {
             [text appendFormat:@"录像音频：%@\n", diag[@"audioRoute"]];
         }
