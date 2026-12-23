@@ -299,6 +299,14 @@ static AVCaptureVideoOrientation SCEngineCurrentVideoOrientation(void) {
                        });
         return;
     }
+    // 续不上就把这次录像正常收掉，绝不让「正在录像」的标志卡住（会连带拦掉系统手电筒）
+    self.sc_engine_isVideoRecording = NO;
+    self.torchOnInRecording = NO;
+    self.torchWasOnBeforeRecord = NO;
+    if (self.session) {
+        [self sc_engine_teardownSession];
+    }
+    [self sc_engine_broadcastState];
     SCDiagNote(@"videoInterrupt", @"被打断后设备一直被占用，本段录像已停在打断处（可重开录像续拍）");
 }
 

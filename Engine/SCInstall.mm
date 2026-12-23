@@ -391,8 +391,19 @@ static BOOL SCEngineActionsAllowed(void) {
 // 录像进行中，别让控制中心的手电筒模块去抢摄像头：长按原声手电筒会打断录像。
 // 只做「录像中忽略」，不接管、不写状态，录像结束后系统手电筒照旧可用。
 static BOOL SCIsRecordingForFlashlightGuard(void) {
+    // 以状态文件为准：引擎内的标志可能因为异常中断残留成 YES，
+    // 那样会导致非录像期间系统手电筒被一直拦掉（2.2.70 的回归）
     @try {
-        return [[SCEngineRecorder sc_engine_sharedRecorder] sc_engine_isVideoRecording];
+        SCEngineConfig *config = [SCEngineConfig sc_engine_shared];
+        if (![config sc_engine_isEnabled]) {
+            return NO;
+        }
+        NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:
+                               @"/var/mobile/Library/YinCamera.state.plist"];
+        if (![state[@"video"] boolValue]) {
+            return NO;
+        }
+        return [state[@"videoOwner"] intValue] == getpid();
     } @catch (NSException *exception) {
         return NO;
     }
