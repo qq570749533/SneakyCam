@@ -134,17 +134,6 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
     [_button addSubview:_stateLabel];
 }
 
-// 未激活卡片底色：对齐系统 CC「竖屏锁定 / 静音」那种灰白磁贴，
-// 不用接近纯白的高光，避免整块面板看着发白
-static UIColor *SCCardIdleFill(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
-        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithWhite:0.30 alpha:0.56];
-        }
-        return [UIColor colorWithWhite:0.62 alpha:0.50];
-    }];
-}
-
 - (UILabel *)cardLabelWithText:(NSString *)text {
     UILabel *l = [UILabel new];
     l.text = text;
@@ -158,7 +147,7 @@ static UIColor *SCCardIdleFill(void) {
 
 - (UIButton *)cardButtonWithAction:(SEL)action {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.backgroundColor = SCCardIdleFill();
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     b.layer.cornerRadius = 14.0;
     b.layer.cornerCurve = kCACornerCurveContinuous;
     // 白色描边 0.5pt，四种状态、开关态都保持同一套描边
@@ -196,7 +185,7 @@ static UIColor *SCCardIdleFill(void) {
 
     // 总开关：展开态里也能直接开 / 关，做成与两侧同尺寸的卡片，仅保留电源图标 + 状态文案
     _masterButton = [self cardButtonWithAction:@selector(toggle:)];
-    _masterButton.backgroundColor = SCCardIdleFill();
+    _masterButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     _masterGlyph = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"power" withConfiguration:big]];
     _masterGlyph.contentMode = UIViewContentModeScaleAspectFit;
     [_masterButton addSubview:_masterGlyph];
@@ -280,7 +269,12 @@ static UIColor *SCCardIdleFill(void) {
     [self refreshState];
 }
 
-// 高亮底色 = 总开关开态那套暖白 + 深色图标文字
+// 开启态底色：对齐系统 CC「竖屏锁定 / 静音」点亮时的纯白磁贴
+static UIColor *SCCardActiveFill(void) {
+    return [UIColor colorWithWhite:1.0 alpha:1.0];
+}
+
+// 高亮底色 = 开启态纯白 + 深色图标文字
 - (void)sc_applyCard:(UIButton *)card
                glyph:(UIImageView *)glyph
                label:(UILabel *)label
@@ -289,10 +283,10 @@ static UIColor *SCCardIdleFill(void) {
     if (!card) {
         return;
     }
-    UIColor *warm = [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0];
+    UIColor *warm = SCCardActiveFill();
     UIColor *ink = [UIColor colorWithWhite:0.10 alpha:1.0];
     // 底色与图标/文字颜色都不随总开关状态变化，避免面板出现轻微明暗差
-    card.backgroundColor = active ? warm : SCCardIdleFill();
+    card.backgroundColor = active ? warm : [UIColor colorWithWhite:1.0 alpha:0.14];
     glyph.tintColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:0.92];
     label.textColor = active ? ink : [UIColor colorWithWhite:1.0 alpha:0.92];
 }
@@ -527,9 +521,7 @@ static BOOL SCTorchEngineOn(void) {
                                     : [UIColor colorWithWhite:1.0 alpha:0.58];
     _stateLabel.text = enabled ? @"已启用" : @"已关闭";
     // 原生开启态：暖白实底铺满整个磁贴；关闭态完全透明，露出系统底板
-    _tileBackground.backgroundColor = enabled
-        ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]
-        : UIColor.clearColor;
+    _tileBackground.backgroundColor = enabled ? SCCardActiveFill() : UIColor.clearColor;
 
     [self sc_applyCard:_photoButton glyph:_photoGlyph label:_photoLabel
                 active:self.photoBusy enabled:enabled];
@@ -539,8 +531,8 @@ static BOOL SCTorchEngineOn(void) {
                 active:self.torchActive enabled:enabled];
 
     _masterButton.backgroundColor = enabled
-        ? [UIColor colorWithRed:0.961 green:0.957 blue:0.945 alpha:1.0]
-        : SCCardIdleFill();
+        ? SCCardActiveFill()
+        : [UIColor colorWithWhite:1.0 alpha:0.14];
     _masterGlyph.tintColor = enabled ? [UIColor colorWithWhite:0.10 alpha:1.0]
                                      : [UIColor colorWithWhite:1.0 alpha:0.92];
     _masterLabel.text = @"总开关";
