@@ -1,0 +1,66 @@
+name: Build SneakyCam (arm64 host)
+
+# intel 池子排队太久时的备用入口：macos-15 是 Apple Silicon，池子大得多。
+# 编出来的仍是 arm64e 单片（xcrun clang 直接出 arm64e ABI v2）。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  THEOS: ${{ github.workspace }}/theos
+
+jobs:
+  build:
+    name: Build (arm64 host, 免 brew)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Environment
+        run: |
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes" >> "$HOME/.theosrc"
+
+      - name: Checkout Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+
+      - name: Install iOS SDK (iPhoneOS 16.5)
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/sdks"
+          if [ -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            echo "iPhoneOS16.5.sdk already present"
+            exit 0
+          fi
+          SDK_STAGE="$(mktemp -d)"
+          trap 'rm -rf "$SDK_STAGE"' EXIT
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$SDK_STAGE/sdks"
+          git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          ls -1 "$THEOS/sdks"
+
+      - name: Build Package
+        run: |
+          set -euo pipefail
+          # 不装 ldid：直接让 theos 用系统 codesign 做 ad-hoc 签名
+          make clean THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make all THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make stage THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          sh scripts/pack-deb.sh
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SneakyCam-deb-arm64host
+          path: ./packages/*.deb
+          if-no-files-found: error
