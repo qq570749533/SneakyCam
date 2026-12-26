@@ -171,10 +171,6 @@ static double SCEngineNow(void) {
 - (void)sc_engine_fireGesture:(NSString *)gesture keyName:(NSString *)keyName {
     NSString *trigger = [NSString stringWithFormat:@"%@-%@", gesture, keyName];
     SCDiagNote(@"gesture", trigger);
-    if ([[self sc_engine_videoTrigger] isEqualToString:@"none"] ||
-        [[self sc_engine_cameraSwitchTrigger] isEqualToString:@"none"] ||
-        [[self sc_engine_photoTrigger] isEqualToString:@"none"]) {
-    }
     if ([[self sc_engine_cameraSwitchTrigger] isEqualToString:trigger]) {
         [self sc_engine_fireSwitchCamera];
     }

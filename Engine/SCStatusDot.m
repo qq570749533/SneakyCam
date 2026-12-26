@@ -246,8 +246,7 @@ static void SCStatusDotObserver(CFNotificationCenterRef center,
     for (NSString *note in @[@"com.spark.SneakyCam.preferences-changed",
                              @"com.spark.SneakyCam",
                              @"com.spark.SneakyCam.enabledchanged",
-                             @"com.spark.SneakyCam.videostate",
-                             @"com.spark.SneakyCam.statechanged"]) {
+                             @"com.spark.SneakyCam.videostate"]) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                         (__bridge const void *)self,
                                         SCStatusDotObserver,
