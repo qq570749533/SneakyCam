@@ -4,6 +4,7 @@
 #import <notify.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <objc/message.h>
+#import <mach-o/dyld.h>
 
 // 折叠态：一个总开关磁贴（图标 + 隐私相机 + 已启用/已关闭）
 // 展开态（长按）：两颗动作卡（拍照 / 录像）+ 底部总开关胶囊
@@ -34,6 +35,26 @@ static NSDictionary *SCPrefsCached(void) {
     SCPrefsSnapshot = SCReadPreferences() ?: @{};
     SCPrefsStamp = now;
     return SCPrefsSnapshot;
+}
+
+// 是否运行在 ControlCenter18 环境：CC18 主 dylib 与本模块都注入 SpringBoard，
+// 遍历已加载镜像匹配其文件名即可。CC18 下收起磁贴对齐内置正圆；原生控制中心保圆角方形。
+static BOOL SCIsCC18Loaded(void) {
+    static BOOL cached = NO;
+    static BOOL checked = NO;
+    if (checked) {
+        return cached;
+    }
+    checked = YES;
+    uint32_t imageCount = _dyld_image_count();
+    for (uint32_t i = 0; i < imageCount; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (name && strstr(name, "ControlCenter18.dylib")) {
+            cached = YES;
+            break;
+        }
+    }
+    return cached;
 }
 
 @interface SneakyCamCCModuleViewController ()
@@ -206,7 +227,10 @@ static void SCStateNoteCallback(CFNotificationCenterRef center,
                                                     userInfo:nil
                                                      repeats:YES];
 }
-- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated];[self.view setNeedsLayout]; }
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self.view setNeedsLayout];
+}
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
@@ -313,7 +337,9 @@ static UIColor *SCCardActiveFill(void) {
 
     _button.frame = bounds;
     _tileBackground.frame = bounds;
-    _tileBackground.layer.cornerRadius = round(MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds)) * 0.235);
+    CGFloat tileSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
+    // CC18 内置模块为正圆，跟随取半；原生控制中心保持原来的圆角方形
+    _tileBackground.layer.cornerRadius = SCIsCC18Loaded() ? round(tileSide / 2.0) : round(tileSide * 0.235);
     _tileBackground.layer.cornerCurve = kCACornerCurveContinuous;
     _tileBackground.hidden = !compact;
     _button.hidden = !compact;
@@ -377,31 +403,40 @@ static BOOL SCTorchEngineOn(void) {
 
 - (void)sc_handleTileTap:(id)sender {
     // 单击等于「展开」，不再切换总开关
-    NSArray<NSString *> *candidates = @[@"expandModuleAnimated:",
-                                        @"_expandModuleAnimated:",
-                                        @"presentExpandedModuleAnimated:",
-                                        @"setExpanded:animated:"];
+    // 单参 BOOL（动画标志）的展开入口
+    NSArray<NSString *> *boolSelectors = @[@"expandModuleAnimated:",
+                                           @"_expandModuleAnimated:",
+                                           @"presentExpandedModuleAnimated:"];
+    // 单参对象（click interaction）的展开入口：CC18 的 C18ModuleView 走 _expandFromClickInteraction:
+    NSArray<NSString *> *objectSelectors = @[@"_expandFromClickInteraction:"];
+    // 无参展开入口
+    NSArray<NSString *> *plainSelectors = @[@"expandModule"];
+
     UIResponder *responder = self;
     while (responder) {
-        for (NSString *selectorName in candidates) {
+        for (NSString *selectorName in boolSelectors) {
             SEL selector = NSSelectorFromString(selectorName);
-            if (![responder respondsToSelector:selector]) {
-                continue;
-            }
+            if (![responder respondsToSelector:selector]) { continue; }
             @try {
-                if ([selectorName hasSuffix:@"animated:"]) {
-                    ((void (*)(id, SEL, BOOL))objc_msgSend)(responder, selector, YES);
-                } else {
-                    ((void (*)(id, SEL))objc_msgSend)(responder, selector);
-                }
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(responder, selector, YES);
                 return;
             } @catch (NSException *exception) {
             }
         }
-        SEL plainExpand = NSSelectorFromString(@"expandModule");
-        if ([responder respondsToSelector:plainExpand]) {
+        for (NSString *selectorName in objectSelectors) {
+            SEL selector = NSSelectorFromString(selectorName);
+            if (![responder respondsToSelector:selector]) { continue; }
             @try {
-                ((void (*)(id, SEL))objc_msgSend)(responder, plainExpand);
+                ((void (*)(id, SEL, id))objc_msgSend)(responder, selector, nil);
+                return;
+            } @catch (NSException *exception) {
+            }
+        }
+        for (NSString *selectorName in plainSelectors) {
+            SEL selector = NSSelectorFromString(selectorName);
+            if (![responder respondsToSelector:selector]) { continue; }
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(responder, selector);
                 return;
             } @catch (NSException *exception) {
             }
