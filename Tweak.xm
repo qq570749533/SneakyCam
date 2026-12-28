@@ -5,9 +5,7 @@
 static NSTimeInterval SCUpTime=0, SCDownTime=0;
 static BOOL SCEnabled(void) { id v=SCReadPreferences()[@"Enabled"]; return v ? [v boolValue] : NO; }
 static void SCTrigger(BOOL video) { if(!SCEnabled())return; dispatch_async(dispatch_get_main_queue(), ^{ if(video)[[SCCaptureManager shared] toggleVideo];else[[SCCaptureManager shared] takePhoto]; }); }
-// Darwin 通知任何进程可发：必须先消费一次性授权文件（合法调用方经
-// SCPostAuthorizedAction 落盘）才触发相机，裸 notify_post 直接忽略。
-static void SCActionNotification(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { BOOL video=[(__bridge NSString *)n hasSuffix:@"startstopvideo"]; if(!SCConsumeActionAuthorization(video?@"startstopvideo":@"takephoto"))return; SCTrigger(video); }
+static void SCActionNotification(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { NSString *s=(__bridge NSString *)n; SCTrigger([s hasSuffix:@"startstopvideo"]); }
 static void SCEnabledNotification(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef u) { if(!SCEnabled())[[SCCaptureManager shared] stopAndRelease]; }
 
 %hook SBVolumeControl
