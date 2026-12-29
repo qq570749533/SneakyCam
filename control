@@ -6,5 +6,5 @@ Author: Huayuarc,Spark
 Section: Tweaks
 Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
 Architecture: iphoneos-arm64e
-Version: 2.1.1
+Version: 2.1.2
 icon: https://huayuarc.github.io/icon/SneakyCam.png
