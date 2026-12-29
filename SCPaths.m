@@ -4,6 +4,11 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <dispatch/dispatch.h>
+#import <errno.h>
+#import <math.h>
+#import <stdio.h>
+#import <stdlib.h>
+#import <string.h>
 
 static NSString * const SCDomain = @"com.spark.SneakyCam.plist";
 static NSString * const SCAppGroups = @"/var/mobile/Containers/Shared/AppGroup";
@@ -139,4 +144,98 @@ void SCWritePreference(NSString *key, id value) {
     SCCachedMtime = mtime;
     SCCachedSize = size;
     [SCCacheLock unlock];
+}
+
+// ---- Darwin 动作通知一次性授权文件 ----
+// Darwin 通知任何进程可发且不带发送方信息。合法调用方在偏好目录旁的
+// 0700 目录里落一个 0600 一次性文件（动作名+时间戳+随机 nonce，tmp+rename
+// 原子发布），再发通知；SpringBoard 侧 rename 原子消费、校验属主/权限/
+// 动作/5 秒时效后才执行。外部裸触发没有授权文件，直接失效；音量键走
+// 进程内手势路径不经通知，不受影响。每次动作一个独立文件，快速连点
+// 不同动作互不覆盖。
+static NSString *SCActionAuthDir(void) {
+    return [[SCPreferencePath() stringByDeletingLastPathComponent]
+            stringByAppendingPathComponent:@".com.spark.SneakyCam.action-auth.d"];
+}
+
+static BOOL SCActionNameValid(NSString *action) {
+    return [action isEqualToString:@"takephoto"] ||
+           [action isEqualToString:@"startstopvideo"] ||
+           [action isEqualToString:@"switchcamera"] ||
+           [action isEqualToString:@"toggleflashlight"];
+}
+
+void SCPostAuthorizedAction(NSString *action) {
+    if (!SCActionNameValid(action)) return;
+    SCMigratePreferencesIfNeeded();
+    NSString *dir = SCActionAuthDir();
+    mkdir(dir.fileSystemRepresentation, 0700);
+    chmod(dir.fileSystemRepresentation, 0700);
+    unsigned char raw[16];
+    arc4random_buf(raw, sizeof(raw));
+    NSMutableString *nonce = [NSMutableString stringWithCapacity:32];
+    for (NSUInteger i = 0; i < sizeof(raw); i++) [nonce appendFormat:@"%02x", raw[i]];
+    NSString *body = [NSString stringWithFormat:@"%@\n%f\n%@\n",
+                      action, NSDate.date.timeIntervalSince1970, nonce];
+    NSString *tmpPath = [dir stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@".tmp-%d-%@", getpid(), nonce]];
+    NSString *authPath = [dir stringByAppendingPathComponent:nonce];
+    int fd = open(tmpPath.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd >= 0) {
+        NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
+        ssize_t written = write(fd, data.bytes, data.length);
+        close(fd);
+        if (written != (ssize_t)data.length ||
+            rename(tmpPath.fileSystemRepresentation, authPath.fileSystemRepresentation) != 0) {
+            unlink(tmpPath.fileSystemRepresentation);
+        }
+    }
+    NSString *name = [@"com.spark.SneakyCam." stringByAppendingString:action];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)name, NULL, NULL, YES);
+}
+
+BOOL SCConsumeActionAuthorization(NSString *action) {
+    if (!SCActionNameValid(action)) return NO;
+    NSString *dir = SCActionAuthDir();
+    NSArray<NSString *> *names = [[NSFileManager defaultManager]
+                                  contentsOfDirectoryAtPath:dir error:nil];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    for (NSString *name in names) {
+        if ([name hasPrefix:@"."]) continue;
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        struct stat st;
+        if (stat(path.fileSystemRepresentation, &st) != 0) continue;
+        // 过期残留顺手清掉，避免目录堆积；新鲜文件留给对应动作消费。
+        if (now - st.st_mtimespec.tv_sec > 30) {
+            unlink(path.fileSystemRepresentation);
+            continue;
+        }
+        // 先 peek 内容匹配动作再原子 rename 消费：rename 成功者才有权执行，
+        // 防同一授权被并发/重放双触发；不匹配的文件不动，等它的通知来。
+        NSString *peek = [NSString stringWithContentsOfFile:path
+                                                   encoding:NSUTF8StringEncoding error:nil];
+        NSArray<NSString *> *peekLines = [peek componentsSeparatedByString:@"\n"];
+        if (peekLines.count < 2 || ![peekLines[0] isEqualToString:action]) continue;
+        NSString *consumedPath = [path stringByAppendingFormat:@".consumed-%d-%u",
+                                  getpid(), arc4random()];
+        if (rename(path.fileSystemRepresentation, consumedPath.fileSystemRepresentation) != 0) {
+            continue; // 已被别的消费方拿走
+        }
+        BOOL ok = NO;
+        struct stat cst;
+        if (stat(consumedPath.fileSystemRepresentation, &cst) == 0 &&
+            cst.st_uid == geteuid() && (cst.st_mode & 077) == 0) {
+            NSString *body = [NSString stringWithContentsOfFile:consumedPath
+                                                       encoding:NSUTF8StringEncoding error:nil];
+            NSArray<NSString *> *lines = [body componentsSeparatedByString:@"\n"];
+            if (lines.count >= 2 && [lines[0] isEqualToString:action]) {
+                NSTimeInterval issued = lines[1].doubleValue;
+                ok = issued > 0 && fabs(now - issued) <= 5.0;
+            }
+        }
+        unlink(consumedPath.fileSystemRepresentation);
+        return ok;
+    }
+    return NO;
 }

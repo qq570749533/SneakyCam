@@ -41,9 +41,13 @@ chmod 0755 "$WORK/root/DEBIAN"
 chmod 0644 "$WORK/root/DEBIAN/control"
 
 # ad-hoc 重签：dylib 与两个 bundle 主二进制
-find "$WORK/root" \( -name '*.dylib' -o -path '*/SneakyCam.bundle/SneakyCam' -o -path '*/SneakyCamCC.bundle/SneakyCamCC' \) -type f | while read -r f; do
-    codesign -f -s - --digest-algorithm sha256 -i "$(basename "$f")" "$f" >/dev/null 2>&1 || echo "签名失败: $f"
-done
+# 签名失败必须退出：未签名 deb 装上也加载不了，继续产包只会误发坏包。
+# 清单先落文件再 while 重定向读，避免管道子 shell 吞掉 exit 状态。
+find "$WORK/root" \( -name '*.dylib' -o -path '*/SneakyCam.bundle/SneakyCam' -o -path '*/SneakyCamCC.bundle/SneakyCamCC' \) -type f > "$WORK/sign-list"
+[ -s "$WORK/sign-list" ] || { echo "没有找到可签名二进制，构建产物不完整"; exit 1; }
+while read -r f; do
+    codesign -f -s - --digest-algorithm sha256 -i "$(basename "$f")" "$f" >/dev/null 2>&1 || { echo "签名失败: $f"; exit 1; }
+done < "$WORK/sign-list"
 
 # control.tar.xz / data.tar.xz（GNU tar 用 --owner，bsdtar 用 --uid；统一 ustar）
 if tar --version 2>/dev/null | grep -q 'GNU tar'; then

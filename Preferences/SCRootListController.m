@@ -163,9 +163,9 @@ static void SCPrefsCacheInvalidate(void) {
 
 #pragma mark - 动作通知
 
-- (void)takePhoto { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.takephoto"),NULL,NULL,YES); }
-- (void)toggleVideo { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.startstopvideo"),NULL,NULL,YES); }
-- (void)switchCamera { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.switchcamera"),NULL,NULL,YES); }
+- (void)takePhoto { SCPostAuthorizedAction(@"takephoto"); }
+- (void)toggleVideo { SCPostAuthorizedAction(@"startstopvideo"); }
+- (void)switchCamera { SCPostAuthorizedAction(@"switchcamera"); }
 - (void)respring { CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.spark.SneakyCam.respring"),NULL,NULL,YES); }
 
 #pragma mark - 指示器偏移精确输入

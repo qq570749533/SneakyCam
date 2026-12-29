@@ -311,6 +311,15 @@ static void SCDarwinNotification(CFNotificationCenterRef center,
         return;
     }
     NSString *note = (__bridge NSString *)name;
+    // 相机动作鉴权：必须先消费一次性授权文件（CC/设置页经
+    // SCPostAuthorizedAction 落盘）才执行，外部裸 Darwin 通知直接忽略。
+    // ensure-hook/enabledchanged 是内部状态同步，不触发相机，不鉴权。
+    for (NSString *action in @[@"takephoto", @"startstopvideo",
+                               @"switchcamera", @"toggleflashlight"]) {
+        if ([note hasSuffix:action] && !SCConsumeActionAuthorization(action)) {
+            return;
+        }
+    }
     if ([note hasSuffix:@"takephoto"]) {
         SCFirePhoto();
     } else if ([note hasSuffix:@"startstopvideo"]) {

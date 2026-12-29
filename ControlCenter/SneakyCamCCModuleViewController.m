@@ -9,9 +9,6 @@
 // 展开态（长按）：两颗动作卡（拍照 / 录像）+ 底部总开关胶囊
 // 相机 / 录像不再各占一个 CC 模块，动作直接从总开关面板里发原生 Darwin 通知。
 
-static NSString *const kSCActionPhoto = @"com.spark.SneakyCam.takephoto";
-static NSString *const kSCActionVideo = @"com.spark.SneakyCam.startstopvideo";
-static NSString *const kSCActionTorch = @"com.spark.SneakyCam.toggleflashlight";
 static NSString *const kSCEnabledChanged = @"com.spark.SneakyCam.enabledchanged";
 static NSString *const kSCStateChanged = @"com.spark.SneakyCam";
 static NSString *const kSCPhotoDone = @"com.spark.SneakyCam.photodone";
@@ -449,10 +446,10 @@ static BOOL SCTorchEngineOn(void) {
         notify_post("com.spark.SneakyCam.preferences-changed");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            notify_post(kSCActionTorch.UTF8String);
+            SCPostAuthorizedAction(@"toggleflashlight");
         });
     } else {
-        notify_post(kSCActionTorch.UTF8String);
+        SCPostAuthorizedAction(@"toggleflashlight");
     }
     self.torchActive = !SCTorchEngineOn();
     [self refreshState];
@@ -501,13 +498,13 @@ static BOOL SCTorchEngineOn(void) {
         notify_post(kSCStateChanged.UTF8String);
         [self refreshState];
     }
-    const char *name = video ? kSCActionVideo.UTF8String : kSCActionPhoto.UTF8String;
+    NSString *action = video ? @"startstopvideo" : @"takephoto";
     if (needEnable) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            notify_post(name);
+            SCPostAuthorizedAction(action);
         });
     } else {
-        notify_post(name);
+        SCPostAuthorizedAction(action);
     }
 }
 
