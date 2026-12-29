@@ -4,7 +4,6 @@
 #import <notify.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <objc/message.h>
-#import <mach-o/dyld.h>
 
 // 折叠态：一个总开关磁贴（图标 + 隐私相机 + 已启用/已关闭）
 // 展开态（长按）：两颗动作卡（拍照 / 录像）+ 底部总开关胶囊
@@ -35,26 +34,6 @@ static NSDictionary *SCPrefsCached(void) {
     SCPrefsSnapshot = SCReadPreferences() ?: @{};
     SCPrefsStamp = now;
     return SCPrefsSnapshot;
-}
-
-// 是否运行在 ControlCenter18 环境：CC18 主 dylib 与本模块都注入 SpringBoard，
-// 遍历已加载镜像匹配其文件名即可。CC18 下收起磁贴对齐内置正圆；原生控制中心保圆角方形。
-static BOOL SCIsCC18Loaded(void) {
-    static BOOL cached = NO;
-    static BOOL checked = NO;
-    if (checked) {
-        return cached;
-    }
-    checked = YES;
-    uint32_t imageCount = _dyld_image_count();
-    for (uint32_t i = 0; i < imageCount; i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (name && strstr(name, "ControlCenter18.dylib")) {
-            cached = YES;
-            break;
-        }
-    }
-    return cached;
 }
 
 @interface SneakyCamCCModuleViewController ()
@@ -336,11 +315,17 @@ static UIColor *SCCardActiveFill(void) {
     BOOL compact = (w < 150.0 && h < 150.0);
 
     _button.frame = bounds;
-    _tileBackground.frame = bounds;
     CGFloat tileSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
-    // CC18 内置模块为正圆，跟随取半；原生控制中心保持原来的圆角方形
-    _tileBackground.layer.cornerRadius = SCIsCC18Loaded() ? round(tileSide / 2.0) : round(tileSide * 0.235);
+    // 开启态白底必须与关闭态系统底板同为正圆：居中正方形 + 半径取半 + 裁切。
+    // 不能按 CC18 是否加载决定形状——iOS27 玻璃等环境下底板也是圆的，
+    // 检测不到 CC18 时白底会变成圆角方形盖住圆底板。
+    _tileBackground.frame = CGRectMake(round((w - tileSide) / 2.0),
+                                       round((h - tileSide) / 2.0),
+                                       tileSide, tileSide);
+    _tileBackground.layer.cornerRadius = tileSide / 2.0;
     _tileBackground.layer.cornerCurve = kCACornerCurveContinuous;
+    _tileBackground.layer.masksToBounds = YES;
+    _tileBackground.clipsToBounds = YES;
     _tileBackground.hidden = !compact;
     _button.hidden = !compact;
     _photoButton.hidden = compact;
