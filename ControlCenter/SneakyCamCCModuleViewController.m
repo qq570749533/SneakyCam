@@ -305,6 +305,41 @@ static UIColor *SCCardActiveFill(void) {
                                              MAX(0.0, w - 4.0), labelH));
 }
 
+// 系统底板（platter）的真实圆角：原生 CC 是圆角方形磁贴，CC18/iOS27 是正圆。
+// 不能写死正圆（原生下四角填不满、露出深色底板），也不能按某个 dylib 是否加载猜
+// （iOS27 插件在原生布局下也加载着）。直接在祖先/兄弟视图里找与本模块同框的
+// 底板视图，读它的 layer.cornerRadius，形状跟着系统走。
+- (CGFloat)sc_platterCornerRadius {
+    if (!self.view.window) {
+        return 0.0;
+    }
+    CGRect own = [self.view convertRect:self.view.bounds toView:nil];
+    CGFloat best = 0.0;
+    UIView *ancestor = self.view.superview;
+    for (int depth = 0; ancestor && depth < 8; depth++, ancestor = ancestor.superview) {
+        NSMutableArray<UIView *> *candidates = [NSMutableArray arrayWithObject:ancestor];
+        [candidates addObjectsFromArray:ancestor.subviews];
+        for (UIView *candidate in candidates) {
+            if (candidate == self.view) {
+                continue;
+            }
+            CGRect rect = [candidate convertRect:candidate.bounds toView:nil];
+            if (fabs(CGRectGetWidth(rect) - CGRectGetWidth(own)) > 8.0 ||
+                fabs(CGRectGetHeight(rect) - CGRectGetHeight(own)) > 8.0 ||
+                fabs(CGRectGetMidX(rect) - CGRectGetMidX(own)) > 8.0 ||
+                fabs(CGRectGetMidY(rect) - CGRectGetMidY(own)) > 8.0) {
+                continue;
+            }
+            CGFloat radius = candidate.layer.cornerRadius;
+            if (candidate.layer.mask) {
+                radius = MAX(radius, candidate.layer.mask.cornerRadius);
+            }
+            best = MAX(best, radius);
+        }
+    }
+    return best;
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGRect bounds = self.view.bounds;
@@ -313,13 +348,20 @@ static UIColor *SCCardActiveFill(void) {
 
     _button.frame = bounds;
     CGFloat tileSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
-    // 开启态白底必须与关闭态系统底板同为正圆：居中正方形 + 半径取半 + 裁切。
-    // 不能按 CC18 是否加载决定形状——iOS27 玻璃等环境下底板也是圆的，
-    // 检测不到 CC18 时白底会变成圆角方形盖住圆底板。
-    _tileBackground.frame = CGRectMake(round((w - tileSide) / 2.0),
-                                       round((h - tileSide) / 2.0),
-                                       tileSide, tileSide);
-    _tileBackground.layer.cornerRadius = tileSide / 2.0;
+    // 开启态白底填满整个磁贴，圆角对齐系统底板：原生圆角方形就填满四角，
+    // 圆形底板（CC18/iOS27）仍是居中正圆。找不到底板圆角时按原生磁贴比例兜底。
+    CGFloat platterRadius = [self sc_platterCornerRadius];
+    if (platterRadius >= tileSide / 2.0 - 2.0) {
+        _tileBackground.frame = CGRectMake(round((w - tileSide) / 2.0),
+                                           round((h - tileSide) / 2.0),
+                                           tileSide, tileSide);
+        _tileBackground.layer.cornerRadius = tileSide / 2.0;
+    } else {
+        _tileBackground.frame = bounds;
+        _tileBackground.layer.cornerRadius = platterRadius > 4.0
+            ? MIN(platterRadius, tileSide / 2.0)
+            : tileSide * 0.30;
+    }
     _tileBackground.layer.cornerCurve = kCACornerCurveContinuous;
     _tileBackground.layer.masksToBounds = YES;
     _tileBackground.clipsToBounds = YES;
