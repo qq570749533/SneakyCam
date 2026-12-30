@@ -1,9 +1,27 @@
 # SneakyCam 隐私相机
 
+SneakyCam 隐私相机：iOS 15+ 息屏拍照/录像，控制中心一键开关（thin arm64e）
+
+## 基本信息
+
+- 包名：`com.huayuarc.sneakycam`
+- 当前版本：`3.0.4`
+- 架构：`iphoneos-arm64e`
+- 依赖：`firmware (>= 15.0), mobilesubstrate, preferenceloader`
+- 构建：GitHub Actions，Intel 免 brew（macos-15-intel）
+
+## 功能
+
+- 当前版在 feat/ysxj-engine 分支（默认分支），master 旧版已作废。
+- 开启态白底填满磁贴：原生控制中心圆角方形填满四角，CC18/iOS27 圆形底板保持正圆。
+- Darwin 通知已加鉴权，外部裸触发失效，音量键/控制中心不受影响。
+
+## 详细说明
+
 iOS 15+ 息屏状态拍照 / 录像插件：关闭屏幕后仍可通过音量键双击谨慎拍照或录制视频，照片/视频可保存至系统相册或 `/var/mobile/Media/Camera`。
 
 - 包名：`com.huayuarc.sneakycam`
-- 版本：`2.1.1`
+- 版本：`3.0.4`
 - 注入进程：`SpringBoard`、`mediaserverd`、`com.apple.Celestial`、`Preferences`（过滤器见 `layout/Library/MobileSubstrate/DynamicLibraries/`）
 - 架构：`arm64e`（rootless / roothide 同口径，单片不 thin）
 - 最低系统：iOS 15.0
